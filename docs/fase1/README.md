@@ -1,6 +1,6 @@
 # Fase 1 — analisi e proposta (31/12/2026)
 
-**Stato: in attesa di approvazione. Nessun codice è stato scritto.**
+**Stato: D1, D4 e D5 approvate; D2, D3 e D6 sospese, vedi [fase 1.1](../fase1.1/README.md). Nessun codice è stato scritto.**
 
 | Documento | Punti della specifica (§12) |
 |---|---|

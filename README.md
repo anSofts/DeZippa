@@ -14,6 +14,7 @@ Fase 1: analisi e progettazione. **Non esiste ancora codice né un eseguibile**,
 
 - [Specifica di progetto](docs/SPECIFICA.md)
 - [Fase 1: analisi e proposta](docs/fase1/README.md)
+- [Fase 1.1: motore e licenze](docs/fase1.1/README.md)
 
 ## Licenza
 
