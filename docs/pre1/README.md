@@ -1,6 +1,6 @@
 # Pre-release 0.1.0-pre1
 
-**Experimental pre-release — not production-ready.** Ramo `release/0.1.0-pre1`. Nessun tag, push o pubblicazione.
+**Experimental pre-release — not production-ready.** Ramo `release/0.1.0-pre1`, tag `v0.1.0-pre1`, pubblicato come pre-release sul repository privato il 31/12/2026 per decisione del responsabile del progetto.
 
 Il ramo è stato creato con le correzioni alla review in stato [CONDITIONAL PASS](../fixes-2b/README.md): le verifiche mancanti indicate lì restano aperte e vanno chiuse prima del tag.
 
@@ -43,7 +43,7 @@ La prova dell'installer vero è stata ripetuta sui pacchetti firmati, con lo ste
 
 ## Verifiche prima del tag (31/12/2026)
 
-`tests/release_tests.py` sulla build firmata. **Il tag `v0.1.0-pre1` non va ancora creato** senza approvazione.
+`tests/release_tests.py` sulla build firmata. Tag e pre-release approvati dal responsabile del progetto.
 
 | Voce richiesta | Stato | Come |
 |---|---|---|
