@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(DeZippa VERSION 0.0.1 LANGUAGES CXX RC)
+project(DeZippa VERSION 0.1.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -79,8 +79,23 @@ else()
     target_link_libraries(DeZippaWorker PRIVATE dzdecode)
     dz_resources(DeZippaWorker "DeZippa decoder worker (isolated)")
 
-    add_executable(dz_unit_test tests/unit_test.cpp src/gui/associations.cpp)
-    target_include_directories(dz_unit_test PRIVATE src/gui)
+    # Installer per utente: contiene i tre binari (7z.dll da build-7zip.ps1) e le licenze.
+    set(DZ_BINARIES "${CMAKE_SOURCE_DIR}/build/bin")
+    set(setup_rc "${CMAKE_BINARY_DIR}/resources/setup-payload.rc")
+    configure_file(resources/setup.rc.in "${setup_rc}" @ONLY)
+    if(NOT DZ_ASAN AND EXISTS "${DZ_BINARIES}/7z.dll")
+        add_executable(DeZippaSetup WIN32 src/setup/main.cpp src/setup/setup.cpp src/gui/associations.cpp
+            "${setup_rc}" resources/app.manifest)
+        target_include_directories(DeZippaSetup PRIVATE src/gui)
+        target_link_libraries(DeZippaSetup PRIVATE dzcore shell32 advapi32 ktmw32 ole32)
+        dz_resources(DeZippaSetup "DeZippa Setup - experimental pre-release")
+        add_dependencies(DeZippaSetup DeZippa DeZippaWorker)
+        set_source_files_properties("${setup_rc}" PROPERTIES OBJECT_DEPENDS
+            "${DZ_BINARIES}/DeZippa.exe;${DZ_BINARIES}/DeZippaWorker.exe;${DZ_BINARIES}/7z.dll;${CMAKE_SOURCE_DIR}/packaging/README.txt;${CMAKE_SOURCE_DIR}/NOTICE;${CMAKE_SOURCE_DIR}/LICENSE;${CMAKE_SOURCE_DIR}/THIRD-PARTY.md;${CMAKE_SOURCE_DIR}/licenses/7-Zip-License.txt;${CMAKE_SOURCE_DIR}/licenses/LGPL-2.1.txt;${CMAKE_SOURCE_DIR}/licenses/unRAR-License.txt")
+    endif()
+
+    add_executable(dz_unit_test tests/unit_test.cpp src/gui/associations.cpp src/setup/setup.cpp)
+    target_include_directories(dz_unit_test PRIVATE src/gui src/setup)
     target_link_libraries(dz_unit_test PRIVATE dzcore shell32 advapi32 ktmw32)
 
     add_executable(dz_cloud_test tests/cloud_test.cpp)

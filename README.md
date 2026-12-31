@@ -8,7 +8,7 @@ Utility nativa per Windows che estrae un archivio compresso con un doppio clic, 
 
 ## Stato
 
-Correzioni alla review del ciclo 2B (ramo `fixes/ciclo-2b-review`): `DeZippa.exe` estrae gli archivi passati come argomento, senza finestra principale; la CLI di prova resta `dzproto.exe`. **Nessun installer, nessun rilascio.** `--register` registra le associazioni per il solo utente corrente. `7z.dll` gira in un processo separato in AppContainer. Risultati e limiti: [correzioni alla review](docs/fixes-2b/README.md).
+Pre-release sperimentale 0.1.0-pre1 in preparazione (ramo `release/0.1.0-pre1`), **non pronta per la produzione** e non pubblicata: installer per utente, pacchetto portable, eseguibili non firmati. `7z.dll` gira in un processo separato in AppContainer. Contenuto, prove e limiti: [pre-release](docs/pre1/README.md).
 
 ## Documenti
 

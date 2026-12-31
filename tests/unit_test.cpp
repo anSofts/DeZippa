@@ -13,6 +13,7 @@
 #include "destination.h"
 #include "paths.h"
 #include "serve.h"
+#include "setup.h"
 
 namespace {
 
@@ -570,9 +571,128 @@ void LateChanges() {
     Check("pubblicazione-sotto-inserimenti-continui", clean && published + refused == 60);
 }
 
+// --- Installer: cartella di appoggio e chiave di registro di prova, senza profilo AppContainer. ---
+
+const std::vector<std::wstring> kInstalled{L"uninstall.exe", L"DeZippa.exe", L"licenses\\l.txt"};
+
+std::vector<dz::setup::File> Payload(const std::string& version) {
+    std::vector<dz::setup::File> files;
+    for (const auto& name : kInstalled) files.push_back({name, version.data(), version.size()});
+    return files;
+}
+
+bool Holds(const std::wstring& dir, const std::string& version) {
+    for (const auto& name : kInstalled)
+        if (Read(dir + L"\\" + name) != version) return false;
+    return true;
+}
+
+bool Present(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+bool Leftovers(const std::wstring& dir) {
+    return Present(dir + L".new") || Present(dir + L".old") || Present(dir + L".trash");
+}
+
+bool HasKey(HKEY root, const wchar_t* path, const wchar_t* value) {
+    return RegGetValueW(root, path, value, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+}
+
+const wchar_t* kUninstallPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DeZippa";
+
+void Installer(const std::wstring& self) {
+    using dz::setup::Result;
+    const std::wstring base = Folder(L"installer");
+    const std::wstring dir = base + L"\\Programs\\DeZippa";
+    const std::wstring keyPath = L"Software\\DeZippaUnitTest-setup-" + std::to_wstring(GetCurrentProcessId());
+    HKEY root = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, keyPath.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &root, nullptr) !=
+        ERROR_SUCCESS)
+        return Check("installer-chiave-di-prova", false);
+    dz::setup::Options options;
+    options.dir = dir;
+    options.root = root;
+    options.profile = false;
+    auto registered = [&] { return HasKey(root, L"Software\\RegisteredApplications", L"DeZippa"); };
+    auto listed = [&] { return HasKey(root, kUninstallPath, L"UninstallString"); };
+
+    // Una nuova installazione fallita a qualunque passo non lascia nulla.
+    bool nothing = true;
+    for (int step = 0; step < dz::setup::kSteps; ++step) {
+        options.failAt = step;
+        nothing = nothing && dz::setup::Install(Payload("uno"), options) == Result::Failed && !Present(dir) &&
+                  !Leftovers(dir) && !registered() && !listed();
+    }
+    Check("installer-rollback-installazione-nuova", nothing);
+    options.failAt = -1;
+    Check("installer-installazione-pulita", dz::setup::Install(Payload("uno"), options) == Result::Ok &&
+          Holds(dir, "uno") && registered() && listed() && !Leftovers(dir));
+
+    // Un aggiornamento fallito lascia la versione di prima, associata.
+    bool previous = true;
+    for (int step = 0; step < dz::setup::kSteps; ++step) {
+        options.failAt = step;
+        previous = previous && dz::setup::Install(Payload("due"), options) == Result::Failed && Holds(dir, "uno") &&
+                   !Leftovers(dir) && registered() && listed();
+    }
+    Check("installer-rollback-aggiornamento", previous);
+    options.failAt = -1;
+
+    // Processo terminato a meta' aggiornamento: il tentativo successivo riparte dallo stato coerente.
+    bool recovered = true;
+    for (int step = 0; step < dz::setup::kSteps; ++step) {
+        std::wstring command = L"\"" + self + L"\" --interrompi " + std::to_wstring(step) + L" \"" + dir + L"\" " + keyPath;
+        STARTUPINFOW startup{sizeof(startup)};
+        PROCESS_INFORMATION process{};
+        DWORD code = 0;
+        if (CreateProcessW(self.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
+            WaitForSingleObject(process.hProcess, 60000);
+            GetExitCodeProcess(process.hProcess, &code);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        }
+        options.failAt = dz::setup::kCopied;  // recupera e poi si ferma: deve restare la versione di prima
+        recovered = recovered && code == 77 && dz::setup::Install(Payload("tre"), options) == Result::Failed &&
+                    Holds(dir, "uno") && !Leftovers(dir);
+        options.failAt = -1;
+    }
+    Check("installer-interruzione-recuperata", recovered);
+
+    Check("installer-aggiornamento", dz::setup::Install(Payload("due"), options) == Result::Ok && Holds(dir, "due") &&
+          !Leftovers(dir));
+
+    // Con un file in uso non si tocca nulla.
+    const HANDLE busy = CreateFileW((dir + L"\\DeZippa.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, 0, nullptr);
+    const bool refused = dz::setup::Install(Payload("tre"), options) == Result::InUse &&
+                         dz::setup::Uninstall(kInstalled, options) == Result::InUse;
+    CloseHandle(busy);
+    Check("installer-in-uso-nulla-cambia", refused && Holds(dir, "due") && registered() && listed());
+
+    Write(dir + L"\\mio.txt", "dell'utente");
+    Check("installer-disinstallazione", dz::setup::Uninstall(kInstalled, options) == Result::Ok && !registered() &&
+          !listed() && !Present(dir + L"\\DeZippa.exe") && !Present(dir + L"\\licenses") &&
+          Read(dir + L"\\mio.txt") == "dell'utente");
+    Check("installer-disinstallazione-ripetibile", dz::setup::Uninstall(kInstalled, options) == Result::Ok);
+    Check("installer-cartella-altrui-rifiutata", dz::setup::Install(Payload("uno"), options) == Result::Foreign &&
+          Read(dir + L"\\mio.txt") == "dell'utente" && !registered());
+
+    RegCloseKey(root);
+    RegDeleteTreeW(HKEY_CURRENT_USER, keyPath.c_str());
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 5 && std::wstring(argv[1]) == L"--interrompi") {
+        dz::setup::Options options;
+        options.dir = argv[3];
+        options.profile = false;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, argv[4], 0, KEY_ALL_ACCESS, &options.root) != ERROR_SUCCESS) return 2;
+        const int at = _wtoi(argv[2]);
+        options.afterStep = [at](int step) { if (step == at) TerminateProcess(GetCurrentProcess(), 77); };
+        dz::setup::Install(Payload("interrotta"), options);
+        return 0;
+    }
     if (argc == 4 && std::wstring(argv[1]) == L"--muori") {
         HKEY root = nullptr;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, argv[3], 0, KEY_ALL_ACCESS, &root) != ERROR_SUCCESS) return 2;
@@ -597,5 +717,8 @@ int wmain(int argc, wchar_t** argv) {
     Volumes();
     Secrets();
     Associations();
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    Installer(self);
     return 0;
 }

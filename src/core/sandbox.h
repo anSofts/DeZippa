@@ -8,6 +8,9 @@
 
 namespace dz {
 
+// Nome del profilo AppContainer del worker: l'installer lo crea, il disinstallatore lo toglie.
+constexpr wchar_t kWorkerContainer[] = L"anSofts.DeZippa.Worker";
+
 struct WorkerProcess {
     HANDLE process = nullptr;
     HANDLE job = nullptr;

@@ -14,7 +14,7 @@ namespace dz {
 namespace {
 
 // Windows avvia un AppContainer solo se il suo profilo (per utente, senza amministratore) esiste.
-constexpr wchar_t kContainerName[] = L"anSofts.DeZippa.Worker";
+constexpr auto& kContainerName = kWorkerContainer;
 
 std::wstring LowerName() {
     std::wstring name = kContainerName;

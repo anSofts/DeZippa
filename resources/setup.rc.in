@@ -1,0 +1,11 @@
+// Generato da CMake: file contenuti in DeZippaSetup.exe (numeri in src/setup/main.cpp).
+201 RCDATA "@DZ_BINARIES@/DeZippa.exe"
+202 RCDATA "@DZ_BINARIES@/DeZippaWorker.exe"
+203 RCDATA "@DZ_BINARIES@/7z.dll"
+204 RCDATA "@CMAKE_SOURCE_DIR@/LICENSE"
+205 RCDATA "@CMAKE_SOURCE_DIR@/NOTICE"
+206 RCDATA "@CMAKE_SOURCE_DIR@/packaging/README.txt"
+207 RCDATA "@CMAKE_SOURCE_DIR@/THIRD-PARTY.md"
+208 RCDATA "@CMAKE_SOURCE_DIR@/licenses/7-Zip-License.txt"
+209 RCDATA "@CMAKE_SOURCE_DIR@/licenses/LGPL-2.1.txt"
+210 RCDATA "@CMAKE_SOURCE_DIR@/licenses/unRAR-License.txt"

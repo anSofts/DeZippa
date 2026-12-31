@@ -1,0 +1,13 @@
+DeZippa
+Copyright 2026 anSofts
+
+The DeZippa source code is licensed under the Apache License, Version 2.0 (LICENSE).
+
+This product uses 7-Zip 26.07, Copyright (C) Igor Pavlov, https://www.7-zip.org, distributed as the
+separate, replaceable library 7z.dll, built from unmodified sources and licensed under the GNU LGPL,
+with the unRAR restriction and BSD-licensed parts (licenses/7-Zip-License.txt, licenses/LGPL-2.1.txt).
+
+unRAR restriction: the unRAR code may not be used to develop a RAR (WinRAR) compatible archiver nor
+to re-create the RAR compression algorithm (licenses/unRAR-License.txt).
+
+The DeZippa icons and logos are property of anSofts and are not covered by the Apache license.

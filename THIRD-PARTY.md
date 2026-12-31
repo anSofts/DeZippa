@@ -18,7 +18,7 @@ Strumenti di sviluppo non distribuiti (compreso il runtime di AddressSanitizer e
 - SHA-256 del manifesto: `5028ab2cedc81c89183712bca57e47e4a6d646e22c0a3a4d50cd4724f297385c`.
 - File oggetto della DLL: 285, quelli del makefile ufficiale `CPP/7zip/Bundles/Format7zF` (elenco generato in `build/7z-dll.objects.txt`).
 - Header compilati nel worker: `C/{7zTypes,7zWindows,Compiler}.h`, `CPP/7zip/{IDecl,IPassword,IProgress,IStream,PropID}.h`, `CPP/7zip/Archive/IArchive.h`, `CPP/Common/{Common0,MyInitGuid,MyTypes,MyUnknown,MyWindows,NewHandler}.h`.
-- `7z.dll` ottenuta il 31/12/2026: 1.667.584 byte, SHA-256 `600f6f53a4fa797faa8496ed421a6cad4d3f39bc68b8393a320bc5e17af93803`. **La riproducibilità byte per byte non è verificata.**
+- `7z.dll` ottenuta il 31/12/2026: 1.667.584 byte, SHA-256 `e4a4b8bc8574d0d6f1d43daaa29da5a557ed2c7bba28106146103283f9629b7c`. Con `/Brepro` nel collegamento due compilazioni nella stessa cartella e con la stessa toolchain danno gli stessi byte; non verificato su cartelle o macchine diverse.
 
 ## Risorse grafiche
 

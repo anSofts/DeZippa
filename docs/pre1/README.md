@@ -1,0 +1,44 @@
+# Pre-release 0.1.0-pre1
+
+**Experimental pre-release — not production-ready.** Ramo `release/0.1.0-pre1`. Nessun tag, push o pubblicazione.
+
+Il ramo è stato creato con le correzioni alla review in stato [CONDITIONAL PASS](../fixes-2b/README.md): le verifiche mancanti indicate lì restano aperte e vanno chiuse prima del tag.
+
+## Contenuto di `dist\0.1.0-pre1`
+
+`powershell -File scripts\package.ps1`, dopo `build-7zip.ps1` e `build.ps1`:
+
+| File | Cosa contiene |
+|---|---|
+| `DeZippa-0.1.0-pre1-x64-setup.exe` | installer per utente |
+| `DeZippa-0.1.0-pre1-x64-portable.zip` | `DeZippa.exe`, `DeZippaWorker.exe`, `7z.dll`, licenze, NOTICE, README |
+| `7-Zip-26.07-source.zip` | sorgente corrispondente di `7z.dll` e script di compilazione (LGPL) |
+| `SHA256SUMS.txt` | impronte dei tre file sopra |
+
+**Nessuna firma digitale:** non c'è un certificato. SmartScreen può avvisare.
+
+## Installer
+
+`DeZippaSetup.exe` è un programma nativo, senza strumenti esterni e senza amministratore.
+
+- Installa in `%LOCALAPPDATA%\Programs\DeZippa`, registra le associazioni (solo «Apri con»; le app predefinite non cambiano), crea il profilo AppContainer e la voce in «App installate».
+- Aggiornamento: la versione nuova si prepara in `DeZippa.new`, la precedente resta in `DeZippa.old` finché tutto non è riuscito. Un errore la ripristina; un processo terminato a metà viene annullato all'esecuzione successiva. Non è una transazione unica.
+- Se DeZippa è in esecuzione o la cartella contiene altro, non cambia nulla.
+- Disinstallazione: toglie associazioni, profilo, voce e i soli file installati. Un registro di estrazioni da recuperare in `%LOCALAPPDATA%\Dezippa` resta. Il disinstallatore continua da una copia temporanea, cancellata da `cmd.exe` un paio di secondi dopo: un antivirus potrebbe segnalarlo.
+- La disinstallazione toglie le associazioni anche se nel frattempo è stata registrata una copia portable.
+- `--quiet` non mostra finestre. Codici: 0 riuscito, 1 non riuscito, 2 in esecuzione, 3 annullato, 4 cartella con altro.
+
+## Prove fatte
+
+| Prova | Esito |
+|---|---|
+| `installer-*` in `dz_unit_test` (cartella e chiave di appoggio): errore a ogni passo, processo terminato a ogni passo, installazione, aggiornamento, file in uso, disinstallazione, cartella altrui | superate |
+| Installer vero su questo computer, silenzioso: installazione, estrazione di uno ZIP, aggiornamento sopra, disinstallazione | superata; nessuna cartella, voce, associazione, profilo, copia temporanea o processo residuo |
+| `7z.dll` compilata dal solo pacchetto dei sorgenti | stessi byte di quella distribuita |
+| Suite completa (senza `--large`) sul ramo di rilascio | 330/330 |
+
+L'installer provato sul computer precede l'ultimo aggiornamento di `THIRD-PARTY.md` al suo interno: programma ed eseguibili sono gli stessi.
+
+## Da verificare prima del tag
+
+Finestre dell'installer (le prove usano `--quiet`), disinstallazione da Impostazioni, doppio clic in Explorer dopo l'installazione, archivi cifrati, annullamento e crash del worker sulla versione installata, pacchetto portable scompattato altrove, Windows 10 e le altre voci aperte.
