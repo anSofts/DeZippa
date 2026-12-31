@@ -1,14 +1,46 @@
-# DeZippa by anSofts
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/logos/DeZippa-Logo-Horizontal-Dark.svg">
+    <img src="assets/branding/logos/DeZippa-Logo-Horizontal-Light.svg" width="440" alt="DeZippa">
+  </picture>
+</p>
 
-**Double-click. Done.**
+<h1 align="center">Double-click. Done.</h1>
 
-DeZippa is a native Windows utility that extracts an archive right next to the archive itself. There is no main window, no resident process and no archive manager to learn: double-click a supported file and the content appears in the same folder. A progress window appears only when an extraction takes a while, and you are asked for a password only when one is needed.
+<p align="center"><strong>DeZippa by anSofts</strong> · Made in Italy</p>
 
+<p align="center">
+  <a href="https://github.com/anSofts/DeZippa/releases/tag/v0.1.0-pre1"><img src="https://img.shields.io/badge/version-0.1.0--pre1-B6F43C?labelColor=17191B" alt="Version 0.1.0-pre1"></a>
+  <img src="https://img.shields.io/badge/status-pre--release-F2B134?labelColor=17191B" alt="Status: pre-release">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-B6F43C?labelColor=17191B" alt="Platform: Windows x64">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/source%20license-Apache%202.0-B6F43C?labelColor=17191B" alt="Source license: Apache 2.0"></a>
+  <img src="https://img.shields.io/badge/C%2B%2B-20-B6F43C?labelColor=17191B" alt="Language: C++20">
+</p>
+
+<p align="center">
+  <a href="https://github.com/anSofts/DeZippa/releases/download/v0.1.0-pre1/DeZippa-0.1.0-pre1-x64-setup.exe"><img src="https://img.shields.io/badge/Download-Installer-B6F43C?style=for-the-badge&labelColor=17191B" alt="Download the installer"></a>
+  <a href="https://github.com/anSofts/DeZippa/releases/download/v0.1.0-pre1/DeZippa-0.1.0-pre1-x64-portable.zip"><img src="https://img.shields.io/badge/Download-Portable%20ZIP-B6F43C?style=for-the-badge&labelColor=17191B" alt="Download the portable package"></a>
+  <a href="https://ansofts.it/dezippa"><img src="https://img.shields.io/badge/Website-ansofts.it%2Fdezippa-17191B?style=for-the-badge&labelColor=17191B" alt="Official website"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/anSofts/DeZippa/releases/tag/v0.1.0-pre1">Release notes and checksums</a> ·
+  <a href="#supported-formats">Formats</a> ·
+  <a href="#requirements-and-installation">Installation</a> ·
+  <a href="#known-limitations-of-the-pre-release">Limitations</a> ·
+  <a href="#licensing">Licensing</a>
+</p>
+
+> [!WARNING]
 > **Experimental pre-release — not production-ready.**
 > Keep a copy of important data. This version has not been fully tested.
 
-- **Download:** [pre-release v0.1.0-pre1](https://github.com/anSofts/DeZippa/releases/tag/v0.1.0-pre1)
-- **Website:** <https://ansofts.it/dezippa>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/icons/archives/DeZippa-Archive-Dark.png">
+  <img src="assets/icons/archives/DeZippa-Archive.png" width="150" align="right" alt="DeZippa archive icon">
+</picture>
+
+DeZippa is a native Windows utility that extracts an archive right next to the archive itself. There is no main window, no resident process and no archive manager to learn: double-click a supported file and the content appears in the same folder. A progress window appears only when an extraction takes a while, and you are asked for a password only when one is needed.
 
 ## What it does
 
