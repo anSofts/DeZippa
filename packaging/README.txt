@@ -8,7 +8,8 @@ REQUIREMENTS
   Windows 11 x64. Windows 10 (1809 or later) has NOT been tested.
 
 SIGNATURE
-  The executables are NOT digitally signed: Windows SmartScreen may warn before running them.
+  The executables are NOT signed by a recognised publisher (at most with a self-signed test
+  certificate): Windows shows an unknown publisher and SmartScreen may warn before running them.
   Check the SHA-256 of your download against SHA256SUMS.txt.
 
 INSTALL (current user only, no administrator)

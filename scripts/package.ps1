@@ -1,9 +1,26 @@
 # Pacchetti della pre-release in dist\<versione>: installer, portable, sorgente di 7z.dll e SHA-256.
 # Richiede build-7zip.ps1 -Variant dll e build.ps1 gia' eseguiti. Non pubblica nulla.
+# -Thumbprint: firma i binari con quel certificato di Cert:\CurrentUser\My (senza marca temporale).
+param([string]$Thumbprint)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $version = '0.1.0-pre1'
 $out = "$root\dist\$version"
+
+if ($Thumbprint) {
+    $certificate = Get-Item "Cert:\CurrentUser\My\$Thumbprint"
+    function Add-Signature([string]$file) {
+        $signed = Set-AuthenticodeSignature -FilePath $file -Certificate $certificate -HashAlgorithm SHA256
+        # Con un certificato autofirmato lo stato non e' "Valid": conta che la firma sia quella nostra.
+        if ($signed.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) { throw "firma non riuscita: $file" }
+        "firmato: $(Split-Path $file -Leaf)"
+    }
+    foreach ($f in 'DeZippa.exe', 'DeZippaWorker.exe', '7z.dll') { Add-Signature "$root\build\bin\$f" }
+    . "$PSScriptRoot\vsenv.ps1"
+    cmake --build "$root\build\cmake" --target DeZippaSetup  # l'installer contiene i binari firmati
+    if ($LASTEXITCODE) { throw 'installer non ricostruito' }
+    Add-Signature "$root\build\bin\DeZippaSetup.exe"
+}
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 $portable = "$out\stage\DeZippa-$version"
 $source = "$out\stage\7-Zip-26.07-source"

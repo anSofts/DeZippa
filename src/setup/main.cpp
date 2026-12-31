@@ -128,7 +128,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     const std::wstring question = std::wstring(dz::setup::kWarning) +
         L"\n\nDeZippa " + dz::setup::kVersion + L" will be installed for the current user only, in:\n" + options.dir +
-        L"\n\nIt adds DeZippa to \u201cOpen with\u201d for archive files. The executables are not digitally signed."
+        L"\n\nIt adds DeZippa to \u201cOpen with\u201d for archive files. The executables are not signed by a recognised publisher."
         L"\n\nInstall?";
     if (!quiet && MessageBoxW(nullptr, question.c_str(), kTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
         return 3;

@@ -15,7 +15,7 @@ Il ramo è stato creato con le correzioni alla review in stato [CONDITIONAL PASS
 | `7-Zip-26.07-source.zip` | sorgente corrispondente di `7z.dll` e script di compilazione (LGPL) |
 | `SHA256SUMS.txt` | impronte dei tre file sopra |
 
-**Nessuna firma digitale:** non c'è un certificato. SmartScreen può avvisare.
+**Firma solo di prova.** Dal 31/12/2026, per le prove, la build è firmata con un certificato autofirmato, `CN=anSofts self-signed (test only)`, in `Cert:\CurrentUser\My` del computer di build, chiave non esportabile, scadenza 31/12/2027: `scripts\package.ps1 -Thumbprint <impronta>` firma `DeZippa.exe`, `DeZippaWorker.exe`, `7z.dll` e l'installer. **Non è un certificato valido per la distribuzione:** il certificato non è tra le radici attendibili (non è stato aggiunto), Windows non riconosce l'editore e SmartScreen può avvisare. Senza marca temporale la firma non vale oltre la scadenza del certificato. Senza `-Thumbprint` i pacchetti restano non firmati; la riproducibilità byte per byte riguarda i binari non firmati.
 
 ## Installer
 
@@ -37,7 +37,7 @@ Il ramo è stato creato con le correzioni alla review in stato [CONDITIONAL PASS
 | `7z.dll` compilata dal solo pacchetto dei sorgenti | stessi byte di quella distribuita |
 | Suite completa (senza `--large`) sul ramo di rilascio | 330/330 |
 
-L'installer provato sul computer precede l'ultimo aggiornamento di `THIRD-PARTY.md` al suo interno: programma ed eseguibili sono gli stessi.
+La prova dell'installer vero è stata ripetuta sui pacchetti firmati, con lo stesso esito.
 
 ## Da verificare prima del tag
 
