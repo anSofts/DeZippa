@@ -2,7 +2,7 @@
 
 **Experimental pre-release — not production-ready.** Ramo `release/0.1.0-pre1`, tag `v0.1.0-pre1`, pubblicato come pre-release sul repository privato il 31/12/2026 per decisione del responsabile del progetto.
 
-Il ramo è stato creato con le correzioni alla review in stato [CONDITIONAL PASS](../fixes-2b/README.md): le verifiche mancanti indicate lì restano aperte e vanno chiuse prima del tag.
+Il ramo è stato creato con le correzioni alla review in stato [CONDITIONAL PASS](../fixes-2b/README.md): le verifiche mancanti indicate lì andavano chiuse prima del tag. Il tag `v0.1.0-pre1` è stato poi creato e pubblicato il 31/12/2026, dopo le [verifiche prima del tag](#verifiche-prima-del-tag-31122026) riportate sotto: queste non coprono tutte le voci della review, e quelle rimaste restano aperte come rischi residui della pre-release.
 
 ## Contenuto di `dist\0.1.0-pre1`
 
@@ -54,7 +54,7 @@ La prova dell'installer vero è stata ripetuta sui pacchetti firmati, con lo ste
 | Nessun processo residuo | **Verificato** | dopo ogni caso |
 | Installazione pulita, aggiornamento, disinstallazione, profilo AppContainer | **Verificato** | prova completa sull'installer firmato, 23/23; aggiornamento con DeZippa aperto rifiutato (codice 2) e poi riuscito |
 | Associazioni reversibili | **Verificato** | registro (predefiniti delle estensioni compresi) confrontato prima dell'installazione e dopo la disinstallazione, nessuna differenza; `UserChoice` non cambia |
-| Doppio clic reale da Explorer | **Prova manuale del responsabile del progetto** | sulla build precedente, senza esiti registrati voce per voce; ne è seguita la richiesta di abbinare tutte le estensioni e di usare il nome «DeZippa … File» |
+| Doppio clic reale da Explorer | **Verificato manualmente** | esito positivo, confermato dal responsabile del progetto sulla build precedente alla pre-release definitiva; non ripetuto sul pacchetto pubblicato. Ne è seguita la richiesta di abbinare tutte le estensioni e di usare il nome «DeZippa … File» |
 
 La prova completa (`python -X utf8 tests\release_tests.py` in un terminale) parte solo con DeZippa non installato.
 
