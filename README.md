@@ -8,14 +8,15 @@ Utility nativa per Windows che estrae un archivio compresso con un doppio clic, 
 
 ## Stato
 
-Fase 1: analisi e progettazione. **Non esiste ancora codice né un eseguibile**, e nessun formato è dichiarato supportato.
+Ciclo 1 (prototipi): esiste una CLI di prova, **nessun prodotto utilizzabile né rilasci**. I formati verificati e quelli no sono elencati nei [risultati del ciclo 1](docs/ciclo1/README.md).
 
 ## Documenti
 
 - [Specifica di progetto](docs/SPECIFICA.md)
-- [Fase 1: analisi e proposta](docs/fase1/README.md)
-- [Fase 1.1: motore e licenze](docs/fase1.1/README.md)
+- [Architettura](docs/architettura.md) e [decisione sul motore](docs/decisioni/0001-motore-di-estrazione.md)
+- [Risultati del ciclo 1](docs/ciclo1/README.md)
+- Storico: [fase 1](docs/fase1/README.md), [fase 1.1](docs/fase1.1/README.md)
 
 ## Licenza
 
-[Apache License 2.0](LICENSE). Le dipendenze di terze parti mantengono le proprie licenze.
+Codice DeZippa: [Apache License 2.0](LICENSE). Le dipendenze hanno le proprie licenze, inclusa la restrizione unRAR: vedi [THIRD-PARTY.md](THIRD-PARTY.md).

@@ -1,5 +1,7 @@
 # Fase 1.1 — motore di estrazione e licenze
 
+> **Documento storico.** La raccomandazione C′ è stata prototipata e poi superata dalla [decisione A + DAL](../decisioni/0001-motore-di-estrazione.md).
+
 31/12/2026. Supplemento alla [fase 1](../fase1/README.md). **Nessun codice scritto, nessuna dipendenza scaricata.**
 
 Legenda: **[S]** letto in un sorgente o testo di licenza; **[D]** dichiarato nella documentazione; **[I]** inferenza o stima mia. **Nulla è stato provato eseguendolo.**
