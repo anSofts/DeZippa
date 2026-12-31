@@ -45,7 +45,7 @@ private:
     std::string zone_;  // contenuto di Zone.Identifier dell'archivio
     bool streams_ = false;
     bool published_ = false;
-    std::uint64_t input_ = 0, bytes_ = 0, entries_ = 0, nextSpaceCheck_ = 0;
+    std::uint64_t input_ = 0, bytes_ = 0, entries_ = 0, links_ = 0, nextSpaceCheck_ = 0;
     std::vector<std::wstring> warnings_;
 };
 

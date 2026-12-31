@@ -1,10 +1,12 @@
 # Threat model
 
-Aggiornato dopo il ciclo 1B (31/12/2026). Sostituisce il [documento 05](fase1/05-threat-model.md).
+Aggiornato dopo il ciclo 1C (31/12/2026). Sostituisce il [documento 05](fase1/05-threat-model.md).
 
-**Non fidato:** contenuto e nome dell'archivio, voci, metadati, volumi; il registro dei residui viene comunque convalidato. **Fidati:** sistema operativo, utente, binari installati.
+**Non fidato:** contenuto e nome dell'archivio, voci, metadati, volumi; **il processo worker**; il registro dei residui viene comunque convalidato. **Fidati:** sistema operativo, utente, processo principale e binari installati.
 
-**Obiettivo dell'attaccante:** scrivere o cancellare fuori dalla destinazione, sovrascrivere, eseguire codice, esaurire risorse.
+**Obiettivo dell'attaccante:** scrivere o cancellare fuori dalla destinazione, sovrascrivere, eseguire codice, leggere dati dell'utente, comunicare in rete, restare sul sistema, esaurire risorse.
+
+## Archivio ostile
 
 | Minaccia | Contromisura | Stato della verifica |
 |---|---|---|
@@ -13,21 +15,44 @@ Aggiornato dopo il ciclo 1B (31/12/2026). Sostituisce il [documento 05](fase1/05
 | Symlink, hard link, junction nell'archivio | non creati, con avviso | suite, corpus Unix |
 | Reparse point inseriti durante l'estrazione | apertura relativa a handle, `OBJ_DONT_REPARSE` | prova con junction; non una prova di carico concorrente |
 | Sovrascrittura | cartella di appoggio nuova, `FILE_CREATE`, rinomina senza sostituzione | suite |
-| Pulizia che cancella dati altrui | solo oggetti il cui identificativo è stato registrato alla creazione; mai per percorso; mai attraverso reparse point | suite di recupero; fuzzing di destinazione e registro |
-| Residui dopo arresto forzato | registro per estrazione, recupero al successivo avvio | suite (8 casi); non provata l'interruzione di corrente |
-| Bombe di decompressione | limiti assoluti di byte e voci, rapporto di espansione indipendente, memoria | suite con soglie abbassate |
+| Pulizia che cancella dati altrui | solo oggetti il cui identificativo è stato registrato alla creazione | suite di recupero; fuzzing di destinazione e registro |
+| Residui dopo arresto forzato | registro per estrazione, recupero al successivo avvio | suite; non provata l'interruzione di corrente |
+| Bombe di decompressione | limiti di byte e voci, rapporto di espansione, memoria, CPU | suite con soglie abbassate |
 | Disco pieno | controllo preventivo, riserva libera, controllo periodico, rollback | simulato con la riserva; **disco realmente pieno non provato** |
-| Dizionari enormi | richiesta di 7-Zip (RAR), dizionario dichiarato (XZ), Job Object (tetto effettivo, necessario per 7z) | suite e prove grandi |
 | Perdita del Mark of the Web | copia su ogni file prima della pubblicazione | suite, NTFS |
-| Esposizione della password | solo stdin nella CLI, buffer azzerati nell'adapter | revisione; la memoria di 7-Zip non è controllabile |
-| DLL planting | `7z.dll` da percorso assoluto, ricerca limitata | revisione; nessuna prova con DLL esca |
-| Difetto di memoria in `7z.dll` | versione aggiornata; **isolamento: ciclo 1C, non implementato** | nessun fuzzing dei parser di 7-Zip |
+
+## Worker compromesso (difetto nel decoder)
+
+| Minaccia | Contromisura | Stato della verifica |
+|---|---|---|
+| Leggere file dell'utente | AppContainer senza capability | sonda: profilo utente, cartella dell'archivio e file vicini negati |
+| Scrivere o modificare file e registro | AppContainer; profilo proprio sigillato | sonda: cartelle utente, di sistema, di build e del profilo negate |
+| Rete | nessuna capability | sonda: loopback e indirizzo esterno di esempio senza connessione; **traffico non catturato** |
+| Avviare processi | criterio sui processi figli e Job a un processo | sonda |
+| Agire sul processo principale | integrità e AppContainer | sonda: memoria, handle e terminazione negati |
+| Ricevere handle del padre | elenco esplicito di ereditarietà | sonda: nessun handle su file segreto |
+| Ottenere altri file | il padre concede solo volumi della serie, in sola lettura | sonda; fuzzing del protocollo |
+| Messaggi IPC malformati | macchina a stati e limiti | 18 comportamenti ostili; fuzzing del lettore |
+| Bloccare il padre | timeout di inattività, limite CPU, annullamento | suite |
+| Falsificare l'esito | esiti del padre non accettati | suite |
+
+## Altri
+
+| Minaccia | Contromisura | Stato della verifica |
+|---|---|---|
+| Esposizione della password | solo stdin e pipe anonima, buffer azzerati | revisione; la memoria di 7-Zip non è controllabile |
+| DLL planting | dipendenze solo da System32; `7z.dll` da percorso assoluto | revisione; nessuna prova con DLL esca |
 
 ## Rischio residuo
 
-- **Il decoder gira con i diritti dell'utente** fino al ciclo 1C.
+- **Lettura di ciò che è concesso a tutti i pacchetti** (`C:\Windows`, `C:\Program Files`) resta possibile; senza rete non può uscire se non nel contenuto estratto.
+- Un worker compromesso può **alterare il contenuto** estratto dall'archivio in corso, password compresa se gliel'ha chiesta. Il Mark of the Web resta applicato dal padre.
+- Un difetto del kernel o dei servizi raggiungibili da un AppContainer permetterebbe di uscire dall'isolamento.
+- `7z.dll` si carica dalla cartella dell'applicazione senza verifica di firma (sostituibilità LGPL): chi può scrivere in quella cartella controlla il decoder, che resta però isolato.
+- Un worker che invia un byte ogni tanto non fa scattare il timeout: serve l'annullamento.
+- Il profilo AppContainer e i due permessi di lettura restano dopo l'uso; la rimozione spetterà al disinstallatore.
 - Un arresto tra la creazione di un file e la sua registrazione lo lascia sul disco: viene conservato, mai cancellato per errore.
 - Se la cartella di appoggio è sostituita prima che il suo identificativo sia registrato, il recupero la rimuove solo se vuota.
-- FAT32 ed exFAT: niente Mark of the Web e niente recupero automatico (identificativi non stabili).
-- Il registro contiene il percorso della cartella dell'archivio (non nomi dei file né password), in `%LOCALAPPDATA%\Dezippa\journal`, e viene cancellato a fine estrazione.
-- Un programma con i diritti dell'utente può manomettere file e registro: non è un attaccante da cui ci si possa difendere.
+- FAT32 ed exFAT: niente Mark of the Web e niente recupero automatico.
+- Il registro contiene il percorso della cartella dell'archivio (non nomi dei file né password) e viene cancellato a fine estrazione.
+- Un programma con i diritti dell'utente può manomettere file, registro e permessi: non è un attaccante da cui ci si possa difendere.

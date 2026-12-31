@@ -9,7 +9,6 @@
 
 #include <set>
 
-#include "fs.h"
 #include "sevenzip.h"
 
 namespace dz {
@@ -59,28 +58,25 @@ public:
     }
     ~InStream() { for (auto& part : parts_) CloseHandle(part.handle); }
 
-    bool Add(const std::wstring& path) {
-        HANDLE h = CreateFileW(fs::Long(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                               FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return false;
-        LARGE_INTEGER size{};
-        if (!GetFileSizeEx(h, &size)) { CloseHandle(h); return false; }
-        parts_.push_back({h, total_, static_cast<UInt64>(size.QuadPart)});
-        total_ += size.QuadPart;
-        return true;
+    void Add(const Volume& volume) {
+        parts_.push_back({static_cast<HANDLE>(volume.handle), total_, volume.size});
+        total_ += volume.size;
     }
-
     STDMETHOD(Read)(void* data, UInt32 size, UInt32* processed) noexcept override {
         if (processed) *processed = 0;
         if (!size || pos_ >= total_) return S_OK;
         for (auto& part : parts_) {
             if (pos_ >= part.start + part.size) continue;
-            LARGE_INTEGER at{};
-            at.QuadPart = pos_ - part.start;
-            if (!SetFilePointerEx(part.handle, at, nullptr, FILE_BEGIN)) return E_FAIL;
+            // Posizione nella richiesta: non dipende dal puntatore dell'oggetto file, condiviso col padre.
+            OVERLAPPED at{};
+            const UInt64 offset = pos_ - part.start;
+            at.Offset = static_cast<DWORD>(offset);
+            at.OffsetHigh = static_cast<DWORD>(offset >> 32);
             const UInt64 left = part.start + part.size - pos_;
             DWORD got = 0;
-            if (!ReadFile(part.handle, data, left < size ? static_cast<DWORD>(left) : size, &got, nullptr)) return E_FAIL;
+            if (!ReadFile(part.handle, data, left < size ? static_cast<DWORD>(left) : size, &got, &at) &&
+                GetLastError() != ERROR_HANDLE_EOF)
+                return E_FAIL;
             pos_ += got;
             if (processed) *processed = got;
             return S_OK;
@@ -151,11 +147,8 @@ class OpenCallback final : public IArchiveOpenCallback,
                            public ICryptoGetTextPassword {
 public:
     DZ_REFCOUNT
-    OpenCallback(Session& session, const std::wstring& path, EntrySink& sink) : session_(session), sink_(sink) {
-        const auto slash = path.find_last_of(L'\\');
-        folder_ = path.substr(0, slash + 1);
-        name_ = path.substr(slash + 1);
-    }
+    OpenCallback(Session& session, const ExtractRequest& request, EntrySink& sink)
+        : session_(session), sink_(sink), volumes_(*request.volumes), name_(request.name) {}
     STDMETHOD(QueryInterface)(REFIID iid, void** out) noexcept override {
         *out = nullptr;
         if (iid == IID_IUnknown) { *out = static_cast<IArchiveOpenCallback*>(this); AddRef(); return S_OK; }
@@ -181,24 +174,25 @@ public:
         // Il nome del volume viene dal motore: si accettano solo file accanto all'archivio.
         const std::wstring volume = name ? name : L"";
         if (volume.empty() || volume.find_first_of(L"\\/:") != std::wstring::npos) return S_FALSE;
-        auto* in = new InStream;
-        in->AddRef();
-        if (!in->Add(folder_ + volume)) {
-            in->Release();
+        Volume opened;
+        if (!volumes_.Open(volume, opened)) {
             session_.missingVolume = true;
             return S_FALSE;
         }
+        auto* in = new InStream;
+        in->AddRef();
+        in->Add(opened);
         if (counted_.insert(volume).second && _wcsicmp(volume.c_str(), name_.c_str()) != 0)
-            sink_.AddInput(in->Total());
+            sink_.AddInput(opened.size);
         *stream = in;
         return S_OK;
     }
 
-private:
-    Session& session_;
+private:    Session& session_;
     EntrySink& sink_;
+    VolumeSource& volumes_;
     std::set<std::wstring> counted_;
-    std::wstring folder_, name_;
+    std::wstring name_;
 };
 
 class OutStream final : public ISequentialOutStream {
@@ -335,7 +329,12 @@ public:
             auto* stream = new OutStream(session_, sink_);
             stream->AddRef();
             *out = stream;
+            return S_OK;
         }
+        // Senza flusso 7-Zip puo' non chiamare SetOperationResult: la voce si chiude qui.
+        const Status closed = sink_.End();
+        if (closed != Status::Ok) { session_.status = closed; return E_ABORT; }
+        open_ = false;
         return S_OK;
     }
 
@@ -423,18 +422,23 @@ const wchar_t* HandlerName(Format format) {
     }
 }
 
-// "nome.7z.001" -> aggiunge .002, .003 ... finche' esistono.
-void AddNumberedParts(InStream& in, const std::wstring& path) {
-    if (path.size() > 4 && path.compare(path.size() - 4, 4, L".001") == 0) {
-        const std::wstring stem = path.substr(0, path.size() - 3);
+// "nome.7z.001" -> aggiunge .002, .003 ... finche' ci sono. Restituisce i byte aggiunti.
+std::uint64_t AddNumberedParts(InStream& in, const ExtractRequest& request) {
+    const std::wstring& name = request.name;
+    std::uint64_t added = 0;
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, L".001") == 0) {
+        const std::wstring stem = name.substr(0, name.size() - 3);
         for (int n = 2; n <= 999; ++n) {
             wchar_t suffix[8];
             swprintf_s(suffix, L"%03d", n);
-            if (!in.Add(stem + suffix)) break;
+            Volume volume;
+            if (!request.volumes->Open(stem + suffix, volume)) break;
+            in.Add(volume);
+            added += volume.size;
         }
     }
+    return added;
 }
-
 class SevenZipDecoder final : public Decoder {
 public:
     explicit SevenZipDecoder(const std::wstring& path) : library_(path) {}
@@ -447,12 +451,12 @@ public:
         Session session;
         session.passwords = request.passwords;
         Ref<InStream> in(new InStream);
-        if (!in.p->Add(request.archivePath)) return Status::IoError;
+        Volume first;
+        if (!request.volumes || !request.volumes->Open(request.name, first)) return Status::IoError;
+        in.p->Add(first);
         session.zip = request.format == Format::Zip;
-        const UInt64 first = in.p->Total();
-        AddNumberedParts(*in.p, request.archivePath);
-        sink.AddInput(in.p->Total() - first);
-        Ref<OpenCallback> open(new OpenCallback(session, request.archivePath, sink));
+        sink.AddInput(AddNumberedParts(*in.p, request));
+        Ref<OpenCallback> open(new OpenCallback(session, request, sink));
         const UInt64 scan = 1 << 22;
         const HRESULT opened = archive.p->Open(in.p, &scan, open.p);
         if (session.passwordMissing) return Status::PasswordRequired;

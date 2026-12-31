@@ -25,7 +25,7 @@ if (-not $SkipSuite) {
 
 if (-not $SkipFuzz) {
     Build 'fuzz' 'DZ_FUZZ'
-    foreach ($target in 'names', 'destination', 'journal') {
+    foreach ($target in 'names', 'destination', 'journal', 'protocol') {
         $work = "$root\build\fuzz-run\$target"
         if (Test-Path $work) { Remove-Item -Recurse -Force $work }
         New-Item -ItemType Directory -Force "$work\semi", "$work\dir" | Out-Null
@@ -37,6 +37,7 @@ if (-not $SkipFuzz) {
                 if ($n) { [IO.File]::WriteAllBytes("$work\semi\$((++$i))", $bytes[0..($n - 1)]) }
             }
         }
+        if ($target -eq 'protocol') { python "$root\tests\fuzz\protocol_seeds.py" "$work\semi" }
         $env:DZ_FUZZ_DIR = "$work\dir"
         Push-Location $work
         try {

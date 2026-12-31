@@ -69,4 +69,43 @@ std::wstring BaseName(const std::wstring& archive) {
     return parts[0];
 }
 
+// Schemi ammessi: nome.ext.NNN, nome.zip con nome.zNN, nome.partN.rar, nome.rar con nome.rNN/sNN...
+// Il worker non puo' ottenere altri file della cartella.
+bool IsVolumeName(const std::wstring& main, const std::wstring& candidate) {
+    if (candidate.empty() || candidate.size() > 255 || candidate.find_first_of(L"\\/:") != std::wstring::npos ||
+        candidate == L"." || candidate == L"..")
+        return false;
+    auto lower = [](std::wstring s) {
+        for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
+        return s;
+    };
+    const std::wstring m = lower(main), c = lower(candidate);
+    if (c == m) return true;
+    auto digits = [](const std::wstring& s) { return !s.empty() && s.find_first_not_of(L"0123456789") == std::wstring::npos; };
+    auto ends = [](const std::wstring& s, const wchar_t* e) {
+        const std::size_t n = std::wcslen(e);
+        return s.size() > n && s.compare(s.size() - n, n, e) == 0;
+    };
+    const auto dot = m.find_last_of(L'.');
+    if (dot == std::wstring::npos || dot == 0) return false;
+    const std::wstring stem = m.substr(0, dot + 1), extension = m.substr(dot + 1);
+    const bool sameStem = c.compare(0, stem.size(), stem) == 0;
+    const std::wstring rest = sameStem ? c.substr(stem.size()) : L"";
+
+    if (digits(extension)) return digits(rest) && rest.size() == extension.size();
+    if (ends(m, L".rar")) {
+        std::size_t at = m.size() - 4;
+        std::size_t first = at;
+        while (first > 0 && m[first - 1] >= L'0' && m[first - 1] <= L'9') --first;
+        if (first < at && first >= 5 && m.compare(first - 5, 5, L".part") == 0) {
+            const std::wstring series = m.substr(0, first);
+            return c.size() > series.size() + 4 && c.compare(0, series.size(), series) == 0 && ends(c, L".rar") &&
+                   digits(c.substr(series.size(), c.size() - series.size() - 4));
+        }
+        return rest.size() == 3 && rest[0] >= L'r' && digits(rest.substr(1));
+    }
+    if (extension == L"zip") return rest.size() >= 3 && rest[0] == L'z' && digits(rest.substr(1));
+    return false;
+}
+
 }  // namespace dz::paths

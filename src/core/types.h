@@ -20,6 +20,8 @@ enum class Status {
     IoError,
     RatioExceeded,  // espansione anomala rispetto all'archivio
     DiskFull,
+    WorkerFailed,          // il processo di decodifica e' terminato o ha violato il protocollo
+    IsolationUnavailable,  // non si puo' creare l'ambiente isolato: non si decodifica altrimenti
 };
 
 enum class Format { Unknown, Zip, SevenZip, Rar4, Rar5, Tar, Gzip, Bzip2, Xz, Zstd };
@@ -41,6 +43,7 @@ struct Limits {
     std::uint64_t maxRatio = 1000;                  // 0 = controllo disattivato
     std::uint64_t ratioFloor = 1ull << 30;          // sotto questa soglia il rapporto non conta
     std::uint64_t minFreeBytes = 256ull << 20;      // spazio da lasciare sul disco
+    std::uint64_t maxCpuSeconds = 7200;             // tempo di CPU del worker; 0 = nessun limite
 
     bool RatioExceeded(std::uint64_t output, std::uint64_t input) const {
         if (!maxRatio || output <= ratioFloor) return false;
@@ -67,8 +70,22 @@ public:
     virtual std::optional<std::wstring> Password() = 0;
 };
 
+// File gia' aperto in sola lettura. Chi lo riceve ne diventa proprietario.
+struct Volume {
+    void* handle = nullptr;
+    std::uint64_t size = 0;
+};
+
+// Volumi dell'archivio, per nome semplice. Il decoder non conosce percorsi.
+class VolumeSource {
+public:
+    virtual ~VolumeSource() = default;
+    virtual bool Open(const std::wstring& name, Volume& volume) = 0;
+};
+
 struct ExtractRequest {
-    std::wstring archivePath;  // percorso assoluto
+    std::wstring name;  // nome del file principale
+    VolumeSource* volumes = nullptr;
     Format format = Format::Unknown;
     PasswordProvider* passwords = nullptr;
     Limits limits;

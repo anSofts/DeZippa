@@ -1,5 +1,5 @@
 # Verifica la sostituibilita' di 7z.dll (obbligo LGPL): compila una copia MODIFICATA dai sorgenti,
-# la mette accanto allo stesso dzproto.exe gia' compilato e controlla che venga usata e funzioni.
+# la mette accanto agli stessi eseguibili gia' compilati e controlla che venga usata e funzioni.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 . "$PSScriptRoot\vsenv.ps1"
@@ -22,7 +22,7 @@ Push-Location "$src\CPP\7zip\Bundles\Format7zF"
 try { cmd /c "nmake /nologo PLATFORM=x64 > `"$test\nmake.log`" 2>&1" } finally { Pop-Location }
 if ($LASTEXITCODE) { throw "nmake fallito: $test\nmake.log" }
 
-Copy-Item "$root\build\bin\dzproto.exe" $test
+Copy-Item "$root\build\bin\dzproto.exe", "$root\build\bin\DeZippaWorker.exe" $test
 Copy-Item "$src\CPP\7zip\Bundles\Format7zF\x64\7z.dll" $test
 Set-Content "$test\dati\prova.txt" 'contenuto di prova'
 & "$env:SystemRoot\System32\tar.exe" -a -cf "$test\prova.zip" -C $test dati
@@ -33,4 +33,4 @@ $result = & "$test\dzproto.exe" --journal "$test\journal" "$test\prova.zip"
 if ($original -contains 'method CopyModificato') { throw 'la DLL originale risulta gia'' modificata' }
 if ($modified -notcontains 'method CopyModificato') { throw 'la DLL modificata non e'' stata caricata' }
 if ($result -notcontains 'status ok') { throw "estrazione fallita con la DLL modificata: $result" }
-'sostituzione di 7z.dll verificata: stesso dzproto.exe, DLL ricompilata e modificata, estrazione ok'
+'sostituzione di 7z.dll verificata: stessi eseguibili, DLL ricompilata e modificata, estrazione ok'

@@ -5,7 +5,7 @@
 | Componente | Versione e origine | Uso | Licenza |
 |---|---|---|---|
 | 7-Zip (`7z.dll`) | 26.07, [ip7z/7zip](https://github.com/ip7z/7zip), commit `c1cca6e5e2f62b5db537c5ab7c2d918e6718cc9b` | DLL separata, compilata senza modifiche | LGPL-2.1+; parti con restrizione unRAR; parti BSD 2 e 3 clausole; file di pubblico dominio |
-| Header di interfaccia 7-Zip | stesso commit | compilati nell'eseguibile, solo dall'adapter | LGPL-2.1+ (nessuna intestazione propria, vale `License.txt`) |
+| Header di interfaccia 7-Zip | stesso commit | compilati in `DeZippaWorker.exe`, solo dall'adapter | LGPL-2.1+ (nessuna intestazione propria, vale `License.txt`) |
 | CRT MSVC e Windows SDK | MSVC 14.52.37025, SDK 10.0.26100.0 | collegamento statico, API di sistema | condizioni Microsoft |
 
 Corpus di prova scaricato su richiesta e **non distribuito**: file di libarchive (BSD-2-Clause), Go (BSD-3-Clause) e Apache Commons Compress (Apache-2.0), con provenienza e SHA-256 in `tests/corpus.json`.
@@ -17,8 +17,12 @@ Strumenti di sviluppo non distribuiti (compreso il runtime di AddressSanitizer e
 - Elenco e SHA-256 di tutti i file del commit: `third_party/7zip.sha256` (1295 file). `scripts/fetch-7zip.ps1` si ferma se anche uno solo non corrisponde.
 - SHA-256 del manifesto: `5028ab2cedc81c89183712bca57e47e4a6d646e22c0a3a4d50cd4724f297385c`.
 - File oggetto della DLL: 285, quelli del makefile ufficiale `CPP/7zip/Bundles/Format7zF` (elenco generato in `build/7z-dll.objects.txt`).
-- Header compilati nell'eseguibile: `C/{7zTypes,7zWindows,Compiler}.h`, `CPP/7zip/{IDecl,IPassword,IProgress,IStream,PropID}.h`, `CPP/7zip/Archive/IArchive.h`, `CPP/Common/{Common0,MyInitGuid,MyTypes,MyUnknown,MyWindows,NewHandler}.h`.
+- Header compilati nel worker: `C/{7zTypes,7zWindows,Compiler}.h`, `CPP/7zip/{IDecl,IPassword,IProgress,IStream,PropID}.h`, `CPP/7zip/Archive/IArchive.h`, `CPP/Common/{Common0,MyInitGuid,MyTypes,MyUnknown,MyWindows,NewHandler}.h`.
 - `7z.dll` ottenuta il 31/12/2026: 1.667.584 byte, SHA-256 `600f6f53a4fa797faa8496ed421a6cad4d3f39bc68b8393a320bc5e17af93803`. **La riproducibilità byte per byte non è verificata.**
+
+## Risorse grafiche
+
+Icone, marchi e loghi in `assets/` sono di anSofts e non rientrano nella licenza Apache-2.0 del codice finché anSofts non decide diversamente; il Brand Pack 0.1 li dichiara preliminari e non verificati come marchio (`assets/branding/guidelines/brand-pack-0.1.md`). Il logo è una ricostruzione vettoriale con il carattere Poppins (SIL OFL): nessun file di font è incluso.
 
 ## Avvisi da riportare nel pacchetto
 
@@ -30,7 +34,7 @@ Strumenti di sviluppo non distribuiti (compreso il runtime di AddressSanitizer e
 
 1. Avviso ben visibile dell'uso di 7-Zip e testi di licenza nel pacchetto.
 2. Sorgente corrispondente della `7z.dll` (archivio del commit esatto e script di build) pubblicato **nello stesso luogo** dei binari, non solo un link al progetto originale.
-3. DLL sostituibile: DeZippa la carica dalla propria cartella senza verificarne hash o firma; un utente può ricompilarla e sostituirla. Verificato nel ciclo 1B con `scripts/verify-dll-replacement.ps1`: `dzproto.exe` invariato e DLL modificata. L'isolamento del ciclo 1C dovrà conservare questa possibilità.
+3. DLL sostituibile: DeZippa la carica dalla propria cartella senza verificarne hash o firma; un utente può ricompilarla e sostituirla. La carica il solo `DeZippaWorker.exe`, che per farlo concede al proprio AppContainer la lettura di quel file. Verificato nel ciclo 1C con `scripts/verify-dll-replacement.ps1`: eseguibili invariati e DLL modificata.
 4. Nessuna condizione che vieti la modifica per uso proprio o il reverse engineering per il debug.
 
 Non è una consulenza legale. Il pacchetto prodotto andrà ricontrollato contro questa distinta prima della pubblicazione.

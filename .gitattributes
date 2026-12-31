@@ -1,3 +1,7 @@
 # Il manifesto si confronta riga per riga: niente conversione dei fine riga.
 third_party/7zip.sha256 text eol=lf
 licenses/* -text
+# Asset grafici: copiati byte per byte, mai convertiti.
+assets/** -text
+*.ico binary
+*.png binary

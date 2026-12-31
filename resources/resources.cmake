@@ -1,0 +1,22 @@
+# Icone e metadati nativi. Gli ICO sono incorporati cosi' come sono nel Brand Pack.
+set(DZ_ICON_APP "${CMAKE_SOURCE_DIR}/assets/icons/application/DeZippa-App.ico")
+set(DZ_ICON_ARCHIVE "${CMAKE_SOURCE_DIR}/assets/icons/archives/DeZippa-Archive.ico")
+set(DZ_ICON_ARCHIVE_DARK "${CMAKE_SOURCE_DIR}/assets/icons/archives/DeZippa-Archive-Dark.ico")
+
+# dz_resources(<target> <descrizione> [ARCHIVE_ICONS])
+# Gruppo 1: icona dell'eseguibile. Gruppi 101 e 102: icone per gli archivi associati (normale, scuro).
+function(dz_resources target description)
+    cmake_parse_arguments(R "ARCHIVE_ICONS" "" "" ${ARGN})
+    set(DZ_TARGET ${target})
+    set(DZ_DESCRIPTION "${description}")
+    set(DZ_ICONS "1 ICON \"${DZ_ICON_APP}\"\n")
+    set(icons "${DZ_ICON_APP}")
+    if(R_ARCHIVE_ICONS)
+        string(APPEND DZ_ICONS "101 ICON \"${DZ_ICON_ARCHIVE}\"\n102 ICON \"${DZ_ICON_ARCHIVE_DARK}\"\n")
+        list(APPEND icons "${DZ_ICON_ARCHIVE}" "${DZ_ICON_ARCHIVE_DARK}")
+    endif()
+    set(rc "${CMAKE_BINARY_DIR}/resources/${target}.rc")
+    configure_file("${CMAKE_SOURCE_DIR}/resources/dezippa.rc.in" "${rc}" @ONLY)
+    set_source_files_properties("${rc}" PROPERTIES OBJECT_DEPENDS "${icons}")
+    target_sources(${target} PRIVATE "${rc}")
+endfunction()

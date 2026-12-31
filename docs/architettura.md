@@ -1,42 +1,67 @@
-# Architettura (A + DAL)
+# Architettura (A + DAL, decoder isolato)
 
 Sostituisce il documento 04 della fase 1 dove differiscono.
 
 ```
-dzproto (CLI del prototipo)
-   └─ core
-       ├─ engine        riconoscimento, DecoderSet, catena di streaming
-       ├─ Pipe          tubo limitato tra decompressore e TAR
-       ├─ Destination   unico a creare file
-       └─ Decoder  ◄─── sevenzip.cpp (adapter) ─── 7z.dll
+dzproto (processo principale)                    DeZippaWorker.exe (AppContainer, Job)
+  engine       riconosce, coordina                 main        protocollo, sink remoto
+  Destination  unico a creare file                 decode      DecoderSet, TAR in streaming
+  host         apre archivio e volumi     ◄pipe►   Pipe        tubo tra decompressore e TAR
+  serve        convalida ogni messaggio            sevenzip    adapter
+  sandbox      avvia il worker                     7z.dll
 ```
+
+| Libreria | Contenuto | Collegata a |
+|---|---|---|
+| `dzipc` | protocollo | entrambi |
+| `dzdetect` | riconoscimento del formato | entrambi |
+| `dzcore` | destinazione, registro, percorsi, lanciatore, lettore del protocollo | processo principale |
+| `dzdecode` | decodifica e adapter 7-Zip | worker |
+
+Il processo principale non contiene l'adapter e non carica `7z.dll` (verificato sui moduli caricati durante un'estrazione).
 
 ## Decoder Abstraction Layer (`src/core/types.h`)
 
-- `Decoder::Extract(richiesta, sink)`: da file, con ricerca libera e volumi.
+- `Decoder::Extract(richiesta, sink)`: da volumi forniti, con ricerca libera.
 - `Decoder::ExtractStream(formato, ByteReader, limiti, sink)`: da flusso sequenziale.
-- `EntrySink`: `Begin` / `Write` / `End`.
+- `VolumeSource::Open(nome)`: il decoder chiede volumi per nome e riceve handle; non conosce percorsi.
+- `EntrySink`: `Expect` / `Begin` / `Write` / `End`. Nel worker è remoto, nel padre è `Destination`.
 - `DecoderSet::Use(formato, decoder)`: sostituzione selettiva.
 
 Solo `sevenzip.cpp` include header di 7-Zip. Restano proprie dell'adapter, e andranno riscritte da un decoder sostitutivo: la ricerca dei volumi RAR e il concatenamento dei volumi `.001`.
 
+## Isolamento del decoder
+
+Il worker si considera compromettibile. Requisito: [decisione 0002](decisioni/0002-isolamento-dei-decoder.md). Protocollo: [protocollo-ipc.md](protocollo-ipc.md).
+
+| Misura | Dettaglio |
+|---|---|
+| AppContainer senza capability | profilo per utente `anSofts.DeZippa.Worker`, creato al primo uso, senza amministratore |
+| Profilo sigillato | tolti al pacchetto i permessi su cartella e chiave di registro proprie |
+| Handle | solo le due pipe ereditate; archivio e volumi duplicati in sola lettura |
+| Job Object | un solo processo, memoria, tempo di CPU, chiusura con il padre, restrizioni dell'interfaccia |
+| Mitigazioni | niente processi figli, niente codice dinamico, niente punti di estensione, niente immagini remote o a bassa integrità, controllo stretto degli handle, ASLR, CFG, CET |
+| DLL | dipendenze solo da System32 (`/DEPENDENTLOADFLAG`); `7z.dll` da percorso assoluto |
+| Ambiente | solo `SystemRoot` e la cartella del profilo (più `TEMP`/`TMP` aggiunte da Windows) |
+| Nessuna alternativa | se l'ambiente isolato non si può creare, non si estrae (`isolation-unavailable`) |
+
+Per caricare il proprio eseguibile e `7z.dll`, il padre aggiunge a quei due file un permesso di lettura ed esecuzione per il solo AppContainer (se la cartella è di sistema vale già quello predefinito).
+
+### Che cosa il worker può ancora fare
+
+Un AppContainer non è un mondo vuoto:
+
+- legge ciò che Windows concede a tutti i pacchetti (`C:\Windows`, `C:\Program Files`);
+- può creare un socket in ascolto, ma senza capability non riceve né apre connessioni;
+- legge gli archivi e i volumi che gli sono stati consegnati, e la password se l'ha chiesta;
+- può produrre contenuto falso per l'archivio in corso: l'isolamento non garantisce la correttezza dell'output;
+- consuma CPU e memoria entro i limiti del Job.
+
 ## TAR compressi
 
-Il decompressore gira in un secondo thread e scrive in un tubo di 1 MiB; il gestore TAR legge dall'altro capo. Se il contenuto non è un TAR si scrive un singolo file. A TAR terminato il flusso viene consumato fino in fondo, così il CRC finale è controllato. Nessun file temporaneo.
+Nel worker il decompressore gira in un secondo thread e scrive in un tubo di 1 MiB; il gestore TAR legge dall'altro capo. Se il contenuto non è un TAR si scrive un singolo file. A TAR terminato il flusso viene consumato fino in fondo, così il CRC finale è controllato. Nessun file temporaneo.
 
-## Scrittura e isolamento: due cose diverse
-
-**`Destination` limita dove si scrive; non è una sandbox.** Il DAL separa il codice, non i privilegi: oggi `7z.dll` gira nello stesso processo, con i diritti dell'utente. Un difetto di memoria nel decoder permetterebbe di fare tutto ciò che l'utente può fare, senza passare da `EntrySink`.
-
-Requisito per la prima release stabile ([decisione 0002](decisioni/0002-isolamento-dei-decoder.md), [proposta 1C](ciclo1c/PROPOSTA.md)):
-
-1. un processo *worker* con token ristretto o AppContainer, e Job Object per la memoria;
-2. riceve gli handle dell'archivio e dei volumi in sola lettura, senza accesso alla rete né scrittura;
-3. invia `Begin` / `Write` / `End` e le richieste di password su un canale; il processo principale convalida tutto e scrive.
-
-Il confine è già il `EntrySink`; restano da progettare il protocollo, la richiesta dei volumi e il costo delle copie.
-
-## Confinamento
+## Confinamento della scrittura
 
 - Cartella di appoggio nuova, accanto all'archivio; pubblicazione con rinomina relativa che non sostituisce mai.
 - Ogni componente è aperto rispetto all'handle del precedente, con `OBJ_DONT_REPARSE`, controllo che non sia un reparse point e senza condivisione in cancellazione. I file si creano con `FILE_CREATE`.
@@ -45,9 +70,14 @@ Il confine è già il `EntrySink`; restano da progettare il protocollo, la richi
 
 ## Limiti di risorse
 
-Byte, voci, rapporto di espansione e spazio libero sono controllati nel core, indipendentemente tra loro. La memoria è limitata dalla richiesta di 7-Zip (RAR), dal dizionario dichiarato (XZ) e, come tetto effettivo, da un Job Object sul processo, necessario per il 7z. Valori predefiniti nel [ciclo 1B](ciclo1b/README.md).
+Byte, voci, rapporto di espansione e spazio libero sono controllati dal processo principale, indipendentemente tra loro; il rapporto usa le dimensioni dei volumi che il padre ha aperto. La memoria è limitata nel worker dalla richiesta di 7-Zip (RAR), dal dizionario dichiarato (XZ) e, come tetto effettivo, dal Job Object, necessario per il 7z. Valori predefiniti nel [ciclo 1B](ciclo1b/README.md), rivalidati nel [ciclo 1C](ciclo1c/README.md).
+
+## Risorse grafiche
+
+`resources/resources.cmake` genera per ogni eseguibile un `.rc` da `resources/dezippa.rc.in` (icone e VERSIONINFO) a partire da `assets/icons/`. Gruppo 1: applicazione; 101 e 102: archivio chiaro e scuro, solo nel frontend, per le future associazioni (non registrate). `assets/branding/` e `assets/marketing/` non entrano nei binari. `tests/resource_tests.py` confronta le risorse compilate con i file ICO.
 
 ## Mark of the Web
+
 | Situazione | Comportamento |
 |---|---|
 | Archivio senza `Zone.Identifier` | nessun marchio |

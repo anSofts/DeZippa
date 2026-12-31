@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(DeZippa VERSION 0.0.1 LANGUAGES CXX)
+project(DeZippa VERSION 0.0.1 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,41 +9,76 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build/bin")
 set(SEVENZIP "${CMAKE_SOURCE_DIR}/third_party/7zip/CPP")
 
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-add_compile_options(/utf-8 /W4 /permissive- /guard:cf /sdl)
-add_link_options(/guard:cf /DYNAMICBASE /HIGHENTROPYVA /CETCOMPAT)
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/guard:cf;/sdl>")
+# /DEPENDENTLOADFLAG:0x800: le DLL importate si cercano solo in System32.
+# /Brepro: stesso sorgente e stessa toolchain, stessi byte.
+add_link_options(/guard:cf /DYNAMICBASE /HIGHENTROPYVA /CETCOMPAT /Brepro)
 
 # Solo per le verifiche (scripts/sanitize.ps1): mai per i binari distribuiti.
 option(DZ_ASAN "Compila con AddressSanitizer" OFF)
 option(DZ_FUZZ "Compila i bersagli libFuzzer al posto degli eseguibili" OFF)
 if(DZ_ASAN OR DZ_FUZZ)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-    add_compile_options(/fsanitize=address /Zi)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/fsanitize=address;/Zi>")
     add_link_options(/DEBUG /INCREMENTAL:NO)
+else()
+    add_link_options(/DEPENDENTLOADFLAG:0x800)  # con ASan il runtime sta accanto all'exe
 endif()
 if(DZ_FUZZ)
-    add_compile_options(/fsanitize=fuzzer)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/fsanitize=fuzzer>")
 endif()
+
+include(resources/resources.cmake)
+
+# Protocollo IPC, condiviso dai due processi.
+add_library(dzipc STATIC src/ipc/protocol.cpp)
+target_include_directories(dzipc PUBLIC src/ipc src/core)
+
+# Riconoscimento del formato, usato da entrambi.
+add_library(dzdetect STATIC src/core/detect.cpp)
+target_include_directories(dzdetect PUBLIC src/core)
+
+# Processo principale: l'unico che crea file. Non contiene decoder.
 add_library(dzcore STATIC
     src/core/destination.cpp
     src/core/engine.cpp
     src/core/fs.cpp
+    src/core/host.cpp
     src/core/journal.cpp
     src/core/paths.cpp
-    src/core/sevenzip.cpp)
-target_include_directories(dzcore PUBLIC src/core)
-# Gli header 7-Zip sono visibili solo dentro il core, e usati solo dall'adapter.
-target_include_directories(dzcore SYSTEM PRIVATE "${SEVENZIP}")
-target_link_libraries(dzcore PUBLIC ntdll oleaut32 ole32)
+    src/core/sandbox.cpp
+    src/core/serve.cpp)
+target_link_libraries(dzcore PUBLIC dzipc dzdetect ntdll advapi32 userenv psapi ole32)
+
+# Decodifica: solo nel worker. Non contiene Destination.
+add_library(dzdecode STATIC
+    src/worker/decode.cpp
+    src/worker/sevenzip.cpp)
+target_include_directories(dzdecode PUBLIC src/worker)
+# Gli header 7-Zip sono visibili solo qui, e usati solo dall'adapter.
+target_include_directories(dzdecode SYSTEM PRIVATE "${SEVENZIP}")
+target_link_libraries(dzdecode PUBLIC dzipc dzdetect oleaut32 ole32)
 
 if(DZ_FUZZ)
-    foreach(target names destination journal)
+    foreach(target names destination journal protocol)
         add_executable(fuzz_${target} tests/fuzz/fuzz_${target}.cpp)
         target_link_libraries(fuzz_${target} PRIVATE dzcore)
     endforeach()
 else()
     add_executable(dzproto src/cli/main.cpp)
-    target_link_libraries(dzproto PRIVATE dzcore psapi)
+    target_link_libraries(dzproto PRIVATE dzcore)
+    dz_resources(dzproto "DeZippa - prototype command line" ARCHIVE_ICONS)
+
+    add_executable(DeZippaWorker WIN32 src/worker/main.cpp)
+    target_link_libraries(DeZippaWorker PRIVATE dzdecode)
+    dz_resources(DeZippaWorker "DeZippa decoder worker (isolated)")
 
     add_executable(dz_reparse_test tests/reparse_test.cpp)
     target_link_libraries(dz_reparse_test PRIVATE dzcore)
+
+    # Solo per le prove di isolamento: mai distribuiti.
+    add_executable(dz_probe_worker WIN32 tests/probe_worker.cpp)
+    target_link_libraries(dz_probe_worker PRIVATE dzipc ws2_32 advapi32 user32 userenv ole32)
+    add_executable(dz_sandbox_test tests/sandbox_test.cpp)
+    target_link_libraries(dz_sandbox_test PRIVATE dzcore)
 endif()

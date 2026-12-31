@@ -138,7 +138,7 @@ Status Destination::Begin(const Entry& entry) {
     if (!paths::Split(entry.path, parts)) return Status::UnsafeEntry;
     if (parts.empty()) return entry.kind == EntryKind::Directory ? Status::Ok : Status::UnsafeEntry;
     if (entry.kind == EntryKind::Link) {
-        warnings_.push_back(L"link-ignorato " + entry.path);
+        if (++links_ <= 1000) warnings_.push_back(L"link-ignorato " + entry.path);
         return Status::Ok;
     }
     if (entry.size && *entry.size > limits_.maxBytes - bytes_) return Status::LimitExceeded;
@@ -158,6 +158,10 @@ Status Destination::Begin(const Entry& entry) {
             return Status::UnsafeEntry;
         }
         if (created) Own(current);  // una cartella trovata gia' presente non diventa nostra
+        if (owned_.size() > limits_.maxEntries) {
+            CloseHandle(current);
+            return Status::LimitExceeded;
+        }
     }
     if (entry.kind == EntryKind::Directory) {
         if (current != staging_) CloseHandle(current);

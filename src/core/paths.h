@@ -11,5 +11,7 @@ bool Split(const std::wstring& path, std::vector<std::wstring>& parts);
 bool Reserved(const std::wstring& name);
 std::wstring Numbered(const std::wstring& name, int n, bool directory);
 std::wstring BaseName(const std::wstring& archive);
+// true se candidate puo' essere un volume dell'archivio main (stessa cartella, stessa serie).
+bool IsVolumeName(const std::wstring& main, const std::wstring& candidate);
 
 }  // namespace dz::paths
