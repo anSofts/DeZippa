@@ -70,9 +70,10 @@ else()
     dz_resources(dzproto "DeZippa - prototype command line" ARCHIVE_ICONS)
 
     # L'applicazione: nessuna finestra principale.
-    add_executable(DeZippa WIN32 src/gui/main.cpp src/gui/associations.cpp resources/ui.rc resources/app.manifest)
+    add_executable(DeZippa WIN32 src/gui/main.cpp src/gui/associations.cpp src/gui/reveal.cpp
+        resources/ui.rc resources/app.manifest)
     target_include_directories(DeZippa PRIVATE src/gui)
-    target_link_libraries(DeZippa PRIVATE dzcore comctl32 shell32 advapi32 ktmw32)
+    target_link_libraries(DeZippa PRIVATE dzcore comctl32 shell32 advapi32 ktmw32 ole32)
     dz_resources(DeZippa "DeZippa" ARCHIVE_ICONS)
 
     add_executable(DeZippaWorker WIN32 src/worker/main.cpp)

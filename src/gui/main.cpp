@@ -15,6 +15,7 @@
 #include "journal.h"
 #include "paths.h"
 #include "resource.h"
+#include "reveal.h"
 
 namespace {
 
@@ -50,7 +51,7 @@ struct Event {
 //  - progress: atomico, scritto da chi estrae e letto dall'interfaccia;
 //  - password: la scrive l'interfaccia prima di segnalare answered; la legge chi estrae dopo l'attesa;
 //  - retry: lo scrive chi estrae prima di segnalare ask; l'interfaccia lo legge dopo l'attesa;
-//  - status, skippedLinks, markMissing: di chi estrae; l'interfaccia li legge solo dopo join();
+//  - status, output, skippedLinks, markMissing: di chi estrae; l'interfaccia li legge solo dopo join();
 //  - il resto: solo interfaccia.
 struct Job {
     std::wstring path, name;  // name e' la forma da mostrare, non quella sul disco
@@ -61,6 +62,7 @@ struct Job {
     dz::Status status = dz::Status::Ok;
     std::uint64_t skippedLinks = 0;
     bool markMissing = false;
+    std::wstring output;  // cio' che e' stato creato, solo se riuscita
 
     ~Job() { if (password) dz::Wipe(*password); }  // anche se nessuno l'ha letta
 
@@ -103,6 +105,7 @@ void Extract(Job& job, const std::wstring& journal) {
         job.progress.total = 0;
         const dz::Outcome outcome = dz::Extract(job.path, &prompt, limits, journal, isolation, &job.progress);
         job.status = outcome.status;
+        job.output = outcome.output;
         job.skippedLinks = outcome.skippedLinks;
         job.markMissing = std::find(outcome.warnings.begin(), outcome.warnings.end(), L"motw-non-supportato") !=
                           outcome.warnings.end();
@@ -329,6 +332,8 @@ dz::Status ExtractOne(const std::wstring& argument) {
 
     const bool cancelled = job.status == dz::Status::Cancelled || (job.status != dz::Status::Ok && job.Cancelled());
     if (cancelled) return dz::Status::Cancelled;  // voluto: nessun messaggio
+    // Estrazione conclusa e nessuna nostra finestra aperta: prima di un eventuale avviso.
+    if (job.status == dz::Status::Ok) dz::Reveal(job.output);
     if (job.status != dz::Status::Ok) {
         Notice(Text(IDS_FAILED, job.name) + L"\n\n" + Text(IDS_ERROR + static_cast<int>(job.status)), MB_ICONWARNING);
     } else if (job.skippedLinks || job.markMissing) {
