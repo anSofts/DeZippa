@@ -1,0 +1,431 @@
+// Unico file che conosce le interfacce di 7-Zip (header LGPL, vedi THIRD-PARTY.md).
+#include <windows.h>
+#include <oleauto.h>
+
+#include "Common/MyInitGuid.h"
+
+#include "7zip/Archive/IArchive.h"
+#include "7zip/IPassword.h"
+
+#include "sevenzip.h"
+
+namespace dz {
+namespace {
+
+using CreateObjectFn = HRESULT(WINAPI*)(const GUID*, const GUID*, void**);
+using GetCountFn = HRESULT(WINAPI*)(UInt32*);
+using GetPropFn = HRESULT(WINAPI*)(UInt32, PROPID, PROPVARIANT*);
+
+template <class T>
+struct Ref {
+    T* p = nullptr;
+    Ref() = default;
+    explicit Ref(T* v) : p(v) { if (p) p->AddRef(); }
+    Ref(const Ref&) = delete;
+    Ref& operator=(const Ref&) = delete;
+    ~Ref() { if (p) p->Release(); }
+    T* operator->() const { return p; }
+};
+
+#define DZ_REFCOUNT                                                  \
+    ULONG refs_ = 0;                                                 \
+    STDMETHOD_(ULONG, AddRef)() noexcept override { return ++refs_; } \
+    STDMETHOD_(ULONG, Release)() noexcept override {                 \
+        const ULONG n = --refs_;                                     \
+        if (!n) delete this;                                         \
+        return n;                                                    \
+    }
+
+#define DZ_QI(Iface)                                     \
+    if (iid == IID_##Iface) {                            \
+        *out = static_cast<Iface*>(this);                \
+        AddRef();                                        \
+        return S_OK;                                     \
+    }
+
+// Flusso di lettura su uno o piu' file concatenati (volumi .001, .002, ...).
+class InStream final : public IInStream {
+public:
+    DZ_REFCOUNT
+    STDMETHOD(QueryInterface)(REFIID iid, void** out) noexcept override {
+        *out = nullptr;
+        if (iid == IID_IUnknown) { *out = static_cast<IInStream*>(this); AddRef(); return S_OK; }
+        DZ_QI(ISequentialInStream)
+        DZ_QI(IInStream)
+        return E_NOINTERFACE;
+    }
+    ~InStream() { for (auto& part : parts_) CloseHandle(part.handle); }
+
+    bool Add(const std::wstring& path) {
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER size{};
+        if (!GetFileSizeEx(h, &size)) { CloseHandle(h); return false; }
+        parts_.push_back({h, total_, static_cast<UInt64>(size.QuadPart)});
+        total_ += size.QuadPart;
+        return true;
+    }
+
+    STDMETHOD(Read)(void* data, UInt32 size, UInt32* processed) noexcept override {
+        if (processed) *processed = 0;
+        if (!size || pos_ >= total_) return S_OK;
+        for (auto& part : parts_) {
+            if (pos_ >= part.start + part.size) continue;
+            LARGE_INTEGER at{};
+            at.QuadPart = pos_ - part.start;
+            if (!SetFilePointerEx(part.handle, at, nullptr, FILE_BEGIN)) return E_FAIL;
+            const UInt64 left = part.start + part.size - pos_;
+            DWORD got = 0;
+            if (!ReadFile(part.handle, data, left < size ? static_cast<DWORD>(left) : size, &got, nullptr)) return E_FAIL;
+            pos_ += got;
+            if (processed) *processed = got;
+            return S_OK;
+        }
+        return S_OK;
+    }
+
+    STDMETHOD(Seek)(Int64 offset, UInt32 origin, UInt64* newPosition) noexcept override {
+        Int64 base = origin == STREAM_SEEK_SET ? 0 : origin == STREAM_SEEK_CUR ? static_cast<Int64>(pos_)
+                                                                             : static_cast<Int64>(total_);
+        if (base + offset < 0) return HRESULT_FROM_WIN32(ERROR_NEGATIVE_SEEK);
+        pos_ = base + offset;
+        if (newPosition) *newPosition = pos_;
+        return S_OK;
+    }
+
+private:
+    struct Part { HANDLE handle; UInt64 start; UInt64 size; };
+    std::vector<Part> parts_;
+    UInt64 total_ = 0, pos_ = 0;
+};
+
+struct Session {
+    PasswordProvider* passwords = nullptr;
+    bool passwordAsked = false;
+    bool passwordMissing = false;
+    bool missingVolume = false;
+    Status status = Status::Ok;
+
+    HRESULT GivePassword(BSTR* out) {
+        passwordAsked = true;
+        auto password = passwords ? passwords->Password() : std::nullopt;
+        if (!password) { passwordMissing = true; return E_ABORT; }
+        *out = SysAllocString(password->c_str());
+        SecureZeroMemory(password->data(), password->size() * sizeof(wchar_t));
+        return *out ? S_OK : E_OUTOFMEMORY;
+    }
+};
+
+class OpenCallback final : public IArchiveOpenCallback,
+                           public IArchiveOpenVolumeCallback,
+                           public ICryptoGetTextPassword {
+public:
+    DZ_REFCOUNT
+    OpenCallback(Session& session, const std::wstring& path) : session_(session) {
+        const auto slash = path.find_last_of(L'\\');
+        folder_ = path.substr(0, slash + 1);
+        name_ = path.substr(slash + 1);
+    }
+    STDMETHOD(QueryInterface)(REFIID iid, void** out) noexcept override {
+        *out = nullptr;
+        if (iid == IID_IUnknown) { *out = static_cast<IArchiveOpenCallback*>(this); AddRef(); return S_OK; }
+        DZ_QI(IArchiveOpenCallback)
+        DZ_QI(IArchiveOpenVolumeCallback)
+        DZ_QI(ICryptoGetTextPassword)
+        return E_NOINTERFACE;
+    }
+    STDMETHOD(SetTotal)(const UInt64*, const UInt64*) noexcept override { return S_OK; }
+    STDMETHOD(SetCompleted)(const UInt64*, const UInt64*) noexcept override { return S_OK; }
+    STDMETHOD(CryptoGetTextPassword)(BSTR* password) noexcept override { return session_.GivePassword(password); }
+
+    STDMETHOD(GetProperty)(PROPID propID, PROPVARIANT* value) noexcept override {
+        if (propID == kpidName) {
+            value->vt = VT_BSTR;
+            value->bstrVal = SysAllocString(name_.c_str());
+        }
+        return S_OK;
+    }
+
+    STDMETHOD(GetStream)(const wchar_t* name, IInStream** stream) noexcept override {
+        *stream = nullptr;
+        // Il nome del volume viene dal motore: si accettano solo file accanto all'archivio.
+        const std::wstring volume = name ? name : L"";
+        if (volume.empty() || volume.find_first_of(L"\\/:") != std::wstring::npos) return S_FALSE;
+        auto* in = new InStream;
+        in->AddRef();
+        if (!in->Add(folder_ + volume)) {
+            in->Release();
+            session_.missingVolume = true;
+            return S_FALSE;
+        }
+        *stream = in;
+        return S_OK;
+    }
+
+private:
+    Session& session_;
+    std::wstring folder_, name_;
+};
+
+class OutStream final : public ISequentialOutStream {
+public:
+    DZ_REFCOUNT
+    OutStream(Session& session, EntrySink& sink) : session_(session), sink_(sink) {}
+    STDMETHOD(QueryInterface)(REFIID iid, void** out) noexcept override {
+        *out = nullptr;
+        if (iid == IID_IUnknown) { *out = static_cast<ISequentialOutStream*>(this); AddRef(); return S_OK; }
+        DZ_QI(ISequentialOutStream)
+        return E_NOINTERFACE;
+    }
+    STDMETHOD(Write)(const void* data, UInt32 size, UInt32* processed) noexcept override {
+        if (processed) *processed = 0;
+        const Status status = sink_.Write(data, size);
+        if (status != Status::Ok) { session_.status = status; return E_ABORT; }
+        if (processed) *processed = size;
+        return S_OK;
+    }
+
+private:
+    Session& session_;
+    EntrySink& sink_;
+};
+
+struct Property {
+    PROPVARIANT v{};
+    ~Property() { PropVariantClear(&v); }
+    bool Flag() const { return v.vt == VT_BOOL && v.boolVal != VARIANT_FALSE; }
+    std::wstring Text() const { return v.vt == VT_BSTR && v.bstrVal ? v.bstrVal : L""; }
+    std::optional<std::uint64_t> Number() const {
+        if (v.vt == VT_UI8) return v.uhVal.QuadPart;
+        if (v.vt == VT_UI4) return v.ulVal;
+        return std::nullopt;
+    }
+};
+
+class ExtractCallback final : public IArchiveExtractCallback,
+                              public ICryptoGetTextPassword,
+                              public IArchiveRequestMemoryUseCallback {
+public:
+    DZ_REFCOUNT
+    ExtractCallback(Session& session, IInArchive* archive, EntrySink& sink, const ExtractRequest& request)
+        : session_(session), archive_(archive), sink_(sink), request_(request) {}
+    STDMETHOD(QueryInterface)(REFIID iid, void** out) noexcept override {
+        *out = nullptr;
+        if (iid == IID_IUnknown) { *out = static_cast<IArchiveExtractCallback*>(this); AddRef(); return S_OK; }
+        DZ_QI(IArchiveExtractCallback)
+        DZ_QI(ICryptoGetTextPassword)
+        DZ_QI(IArchiveRequestMemoryUseCallback)
+        return E_NOINTERFACE;
+    }
+    STDMETHOD(SetTotal)(UInt64) noexcept override { return S_OK; }
+    STDMETHOD(SetCompleted)(const UInt64*) noexcept override { return S_OK; }
+    STDMETHOD(CryptoGetTextPassword)(BSTR* password) noexcept override { return session_.GivePassword(password); }
+
+    STDMETHOD(RequestMemoryUse)(UInt32, UInt32, UInt32, const wchar_t*, UInt64 required,
+                                UInt64* allowed, UInt32* answer) noexcept override {
+        if (required <= request_.limits.maxDecoderMemory) {
+            if (allowed) *allowed = request_.limits.maxDecoderMemory;
+            *answer = NRequestMemoryAnswerFlags::k_Allow;
+        } else {
+            session_.status = Status::LimitExceeded;
+            *answer = NRequestMemoryAnswerFlags::k_Stop;
+        }
+        return S_OK;
+    }
+
+    STDMETHOD(GetStream)(UInt32 index, ISequentialOutStream** out, Int32 mode) noexcept override {
+        *out = nullptr;
+        open_ = false;
+        if (mode != NArchive::NExtract::NAskMode::kExtract) return S_OK;
+
+        Entry entry;
+        entry.path = Get(index, kpidPath).Text();
+        encrypted_ = Get(index, kpidEncrypted).Flag();
+        const auto attributes = Get(index, kpidAttrib).Number().value_or(0);
+        const bool unixLink = (attributes & 0x8000) && (((attributes >> 16) & 0170000) == 0120000);
+        if (unixLink || !Get(index, kpidSymLink).Text().empty() || !Get(index, kpidHardLink).Text().empty())
+            entry.kind = EntryKind::Link;
+        else if (Get(index, kpidIsDir).Flag())
+            entry.kind = EntryKind::Directory;
+        entry.size = Get(index, kpidSize).Number();
+        const Property time = Get(index, kpidMTime);
+        if (time.v.vt == VT_FILETIME)
+            entry.mtime = (std::uint64_t(time.v.filetime.dwHighDateTime) << 32) | time.v.filetime.dwLowDateTime;
+
+        const Status status = sink_.Begin(entry);
+        if (status != Status::Ok) { session_.status = status; return E_ABORT; }
+        open_ = true;
+        if (entry.kind == EntryKind::File) {
+            auto* stream = new OutStream(session_, sink_);
+            stream->AddRef();
+            *out = stream;
+        }
+        return S_OK;
+    }
+
+    STDMETHOD(PrepareOperation)(Int32) noexcept override { return S_OK; }
+
+    STDMETHOD(SetOperationResult)(Int32 result) noexcept override {
+        using namespace NArchive::NExtract::NOperationResult;
+        Status status = Status::Ok;
+        if (result == kWrongPassword) status = Status::WrongPasswordOrCorrupt;
+        else if (result == kUnsupportedMethod) status = Status::Unsupported;
+        else if (result == kUnavailable) status = Status::MissingVolume;
+        else if (result != kOK) status = encrypted_ ? Status::WrongPasswordOrCorrupt : Status::Corrupt;
+        if (status == Status::Ok && open_) status = sink_.End();
+        open_ = false;
+        if (status != Status::Ok && session_.status == Status::Ok) session_.status = status;
+        return status == Status::Ok ? S_OK : E_ABORT;
+    }
+
+private:
+    Property Get(UInt32 index, PROPID id) {
+        Property p;
+        if (archive_->GetProperty(index, id, &p.v) != S_OK) p.v.vt = VT_EMPTY;
+        return p;
+    }
+    Session& session_;
+    IInArchive* archive_;
+    EntrySink& sink_;
+    const ExtractRequest& request_;
+    bool open_ = false, encrypted_ = false;
+};
+
+struct Library {
+    HMODULE module = nullptr;
+    CreateObjectFn create = nullptr;
+    GetCountFn formatCount = nullptr;
+    GetPropFn formatProperty = nullptr;
+
+    explicit Library(const std::wstring& path) {
+        module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!module) return;
+        create = reinterpret_cast<CreateObjectFn>(GetProcAddress(module, "CreateObject"));
+        formatCount = reinterpret_cast<GetCountFn>(GetProcAddress(module, "GetNumberOfFormats"));
+        formatProperty = reinterpret_cast<GetPropFn>(GetProcAddress(module, "GetHandlerProperty2"));
+    }
+    ~Library() { if (module) FreeLibrary(module); }
+    bool Ok() const { return create && formatCount && formatProperty; }
+
+    bool ClassId(const wchar_t* format, GUID& id) const {
+        UInt32 count = 0;
+        formatCount(&count);
+        for (UInt32 i = 0; i < count; ++i) {
+            Property name, clsid;
+            formatProperty(i, NArchive::NHandlerPropID::kName, &name.v);
+            if (_wcsicmp(name.Text().c_str(), format) != 0) continue;
+            formatProperty(i, NArchive::NHandlerPropID::kClassID, &clsid.v);
+            if (clsid.v.vt != VT_BSTR || SysStringByteLen(clsid.v.bstrVal) != sizeof(GUID)) return false;
+            memcpy(&id, clsid.v.bstrVal, sizeof(GUID));
+            return true;
+        }
+        return false;
+    }
+};
+
+const wchar_t* HandlerName(Format format) {
+    switch (format) {
+        case Format::Zip: return L"zip";
+        case Format::SevenZip: return L"7z";
+        case Format::Rar4: return L"Rar";
+        case Format::Rar5: return L"Rar5";
+        case Format::Tar: return L"tar";
+        case Format::Gzip: return L"gzip";
+        case Format::Bzip2: return L"bzip2";
+        case Format::Xz: return L"xz";
+        case Format::Zstd: return L"zstd";
+        default: return nullptr;
+    }
+}
+
+// "nome.7z.001" -> aggiunge .002, .003 ... finche' esistono.
+bool OpenSource(InStream& in, const std::wstring& path) {
+    if (!in.Add(path)) return false;
+    if (path.size() > 4 && path.compare(path.size() - 4, 4, L".001") == 0) {
+        const std::wstring stem = path.substr(0, path.size() - 3);
+        for (int n = 2; n <= 999; ++n) {
+            wchar_t suffix[8];
+            swprintf_s(suffix, L"%03d", n);
+            if (!in.Add(stem + suffix)) break;
+        }
+    }
+    return true;
+}
+
+class SevenZipDecoder final : public Decoder {
+public:
+    explicit SevenZipDecoder(const std::wstring& path) : library_(path) {}
+    bool Ok() const { return library_.Ok(); }
+
+    Status Extract(const ExtractRequest& request, EntrySink& sink) override {
+        const wchar_t* name = HandlerName(request.format);
+        GUID id{};
+        if (!name || !library_.ClassId(name, id)) return Status::Unsupported;
+        IInArchive* raw = nullptr;
+        if (library_.create(&id, &IID_IInArchive, reinterpret_cast<void**>(&raw)) != S_OK || !raw)
+            return Status::Unsupported;
+        struct Owner { IInArchive* a; ~Owner() { a->Close(); a->Release(); } } archive{raw};
+
+        Session session;
+        session.passwords = request.passwords;
+        Ref<InStream> in(new InStream);
+        if (!OpenSource(*in.p, request.archivePath)) return Status::IoError;
+        Ref<OpenCallback> open(new OpenCallback(session, request.archivePath));
+        const UInt64 scan = 1 << 22;
+        const HRESULT opened = archive.a->Open(in.p, &scan, open.p);
+        if (session.passwordMissing) return Status::PasswordRequired;
+        if (opened != S_OK) {
+            if (session.missingVolume) return Status::MissingVolume;
+            return session.passwordAsked ? Status::WrongPasswordOrCorrupt : Status::Corrupt;
+        }
+        UInt32 count = 0;
+        if (archive.a->GetNumberOfItems(&count) != S_OK) return Status::Corrupt;
+        if (count > request.limits.maxEntries) return Status::LimitExceeded;
+
+        Ref<ExtractCallback> callback(new ExtractCallback(session, archive.a, sink, request));
+        const HRESULT result = archive.a->Extract(nullptr, static_cast<UInt32>(-1), 0, callback.p);
+        if (session.passwordMissing) return Status::PasswordRequired;
+        if (session.status == Status::Ok && result == S_OK && !session.missingVolume) return Status::Ok;
+        // La causa piu' specifica vince sull'errore generico del motore.
+        if (session.missingVolume) return Status::MissingVolume;
+        const Status status = session.status != Status::Ok ? session.status : Status::Corrupt;
+        return status == Status::Corrupt && session.passwordAsked ? Status::WrongPasswordOrCorrupt : status;
+    }
+
+private:
+    Library library_;
+};
+
+}  // namespace
+
+std::unique_ptr<Decoder> LoadSevenZip(const std::wstring& dllPath) {
+    auto decoder = std::make_unique<SevenZipDecoder>(dllPath);
+    if (!decoder->Ok()) return nullptr;
+    return decoder;
+}
+
+std::vector<std::wstring> DescribeSevenZip(const std::wstring& dllPath) {
+    std::vector<std::wstring> lines;
+    Library library(dllPath);
+    if (!library.Ok()) return lines;
+    UInt32 count = 0;
+    library.formatCount(&count);
+    for (UInt32 i = 0; i < count; ++i) {
+        Property name;
+        library.formatProperty(i, NArchive::NHandlerPropID::kName, &name.v);
+        lines.push_back(L"format " + name.Text());
+    }
+    auto methods = reinterpret_cast<GetCountFn>(GetProcAddress(library.module, "GetNumberOfMethods"));
+    auto method = reinterpret_cast<GetPropFn>(GetProcAddress(library.module, "GetMethodProperty"));
+    if (methods && method && methods(&count) == S_OK) {
+        for (UInt32 i = 0; i < count; ++i) {
+            Property name;
+            method(i, 1 /* NMethodPropID::kName */, &name.v);
+            lines.push_back(L"method " + name.Text());
+        }
+    }
+    return lines;
+}
+
+}  // namespace dz

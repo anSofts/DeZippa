@@ -1,0 +1,7 @@
+{
+  "name": "7-Zip",
+  "version": "26.07",
+  "tag": "26.07",
+  "commit": "c1cca6e5e2f62b5db537c5ab7c2d918e6718cc9b",
+  "repository": "https://github.com/ip7z/7zip.git"
+}

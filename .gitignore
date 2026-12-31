@@ -9,3 +9,4 @@
 *.pdb
 *.ilk
 CMakeUserPresets.json
+/third_party/7zip/
