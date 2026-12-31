@@ -4,6 +4,7 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <iterator>
 #include <set>
 #include <vector>
 
@@ -17,11 +18,19 @@ struct Type {
 
 // Solo i formati che il core estrae e che la suite verifica. ".001" e' il primo volume di 7z e ZIP.
 constexpr Type kTypes[] = {
-    {L".zip", L"ZIP archive"},     {L".7z", L"7z archive"},        {L".rar", L"RAR archive"},
-    {L".tar", L"TAR archive"},     {L".gz", L"Gzip archive"},      {L".tgz", L"Gzip TAR archive"},
-    {L".bz2", L"Bzip2 archive"},   {L".tbz2", L"Bzip2 TAR archive"}, {L".xz", L"XZ archive"},
-    {L".txz", L"XZ TAR archive"},  {L".zst", L"Zstandard archive"},  {L".tzst", L"Zstandard TAR archive"},
-    {L".001", L"Split archive"},
+    {L".zip", L"DeZippa ZIP File"},
+    {L".7z", L"DeZippa 7Z File"},
+    {L".rar", L"DeZippa RAR File"},
+    {L".tar", L"DeZippa TAR File"},
+    {L".gz", L"DeZippa GZ File"},
+    {L".tgz", L"DeZippa TGZ File"},
+    {L".bz2", L"DeZippa BZ2 File"},
+    {L".tbz2", L"DeZippa TBZ2 File"},
+    {L".xz", L"DeZippa XZ File"},
+    {L".txz", L"DeZippa TXZ File"},
+    {L".zst", L"DeZippa ZST File"},
+    {L".tzst", L"DeZippa TZST File"},
+    {L".001", L"DeZippa 001 File"},
 };
 
 const std::wstring kClasses = L"Software\\Classes\\";
@@ -30,6 +39,8 @@ const std::wstring kProduct = L"Software\\anSofts\\DeZippa";
 const std::wstring kCapabilities = kProduct + L"\\Capabilities";
 const std::wstring kRegistered = L"Software\\RegisteredApplications";
 constexpr wchar_t kCreated[] = L"CreatedKeys";  // chiavi che non esistevano prima di noi
+// Per estensione, il programma predefinito che c'era prima di noi ("" = nessuno).
+const std::wstring kPrevious = kProduct + L"\\Previous";
 const std::wstring kTheme = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 
 struct Value {
@@ -114,6 +125,22 @@ public:
         Key key;
         return Open(path, KEY_QUERY_VALUE, key) != ERROR_FILE_NOT_FOUND;
     }
+    // Testo di un valore. ERROR_FILE_NOT_FOUND se manca, ERROR_UNSUPPORTED_TYPE se non e' un REG_SZ.
+    LSTATUS Read(const std::wstring& path, const std::wstring& name, std::wstring& data) const {
+        data.clear();
+        Key key;
+        DWORD type = 0, size = 0;
+        LSTATUS status = Open(path, KEY_QUERY_VALUE, key);
+        if (status == ERROR_SUCCESS)
+            status = RegQueryValueExW(key.handle, name.c_str(), nullptr, &type, nullptr, &size);
+        if (status != ERROR_SUCCESS) return status;
+        if (type != REG_SZ) return ERROR_UNSUPPORTED_TYPE;
+        std::vector<wchar_t> text(size / sizeof(wchar_t) + 1, L'\0');
+        status = RegQueryValueExW(key.handle, name.c_str(), nullptr, nullptr, reinterpret_cast<BYTE*>(text.data()),
+                                  &size);
+        if (status == ERROR_SUCCESS) data = text.data();
+        return status;
+    }
     bool Set(const std::wstring& path, const std::wstring& name, DWORD type, const std::wstring& data,
              std::size_t characters) const {
         Key key;
@@ -171,9 +198,36 @@ std::vector<std::wstring> Deepest(const std::set<std::wstring>& keys) {
 
 void Notify() { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr); }
 
+std::wstring ProgId(const wchar_t* extension) { return std::wstring(L"anSofts.DeZippa") + extension; }
+
+// Il valore predefinito di ogni estensione, annotando cio' che sostituisce.
+bool TakeDefaults(const Transaction& transaction, std::vector<Value>& values) {
+    for (const Type& type : kTypes) {
+        const std::wstring key = kClasses + type.extension, progId = ProgId(type.extension);
+        std::wstring current, previous;
+        const LSTATUS status = transaction.Read(key, L"", current);
+        if (status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND && status != ERROR_UNSUPPORTED_TYPE) return false;
+        if (status == ERROR_UNSUPPORTED_TYPE) continue;  // valore insolito di altri: non si tocca
+        // Gia' nostro (aggiornamento): resta annotato quello della prima volta.
+        if (current == progId) transaction.Read(kPrevious, type.extension, previous);
+        else previous = current;
+        values.push_back({kPrevious, type.extension, previous});
+        values.push_back({key, L"", progId});
+    }
+    return true;
+}
+
 }  // namespace
 
-int Steps() { return static_cast<int>(Values(L"x", true).size()); }
+std::vector<std::wstring> Extensions() {
+    std::vector<std::wstring> out;
+    for (const Type& type : kTypes) out.push_back(type.extension);
+    return out;
+}
+
+int Steps(bool takeDefaults) {
+    return static_cast<int>(Values(L"x", true).size() + (takeDefaults ? 2 * std::size(kTypes) : 0));
+}
 
 Result Register(const std::wstring& exe, const Options& options) {
     // La shell sostituisce i segnaposto in tutto il comando: un '%' nel percorso lo altererebbe.
@@ -183,10 +237,11 @@ Result Register(const std::wstring& exe, const Options& options) {
 
     DWORD light = 1, size = sizeof(light);
     RegGetValueW(options.root, kTheme.c_str(), L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
-    const std::vector<Value> values = Values(exe, light != 0);
+    std::vector<Value> values = Values(exe, light != 0);
 
     Transaction transaction(options.root);
     if (!transaction.Valid()) return Result::Failed;
+    if (options.takeDefaults && !TakeDefaults(transaction, values)) return Result::Failed;
     std::set<std::wstring> created = transaction.Created();
     for (const Value& value : values) {
         for (std::wstring key = value.key;;) {
@@ -232,6 +287,18 @@ Result Unregister(const Options& options) {
              key.resize(key.find_last_of(L'\\')))
             empty.insert(key);
     }
+    // Le estensioni ancora nostre tornano a com'erano; una scelta fatta dopo da altri resta.
+    for (const Type& type : kTypes) {
+        std::wstring previous, current;
+        if (transaction.Read(kPrevious, type.extension, previous) != ERROR_SUCCESS) continue;
+        const std::wstring key = kClasses + type.extension;
+        if (transaction.Read(key, L"", current) == ERROR_SUCCESS && current == ProgId(type.extension) &&
+            !(previous.empty() ? transaction.DeleteValue(key, L"")
+                               : transaction.Set(key, L"", REG_SZ, previous, previous.size() + 1)))
+            return Result::Failed;
+        if (!transaction.DeleteValue(kPrevious, type.extension)) return Result::Failed;
+    }
+    empty.insert(kPrevious);
     if (!transaction.DeleteValue(kProduct, kCreated)) return Result::Failed;
     for (const auto& key : Deepest(empty))
         if (!transaction.DeleteIfEmpty(key)) return Result::Failed;

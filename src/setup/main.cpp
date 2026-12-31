@@ -5,11 +5,13 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "associations.h"
 #include "setup.h"
 
 namespace {
@@ -71,6 +73,21 @@ int Report(Result result, bool quiet, const wchar_t* done) {
     return code;
 }
 
+// Le estensioni che Windows non apre ancora con DeZippa (scelta gia' fatta, o richiesta a ogni apertura):
+// solo l'utente puo' assegnarle.
+std::wstring HeldElsewhere(const std::wstring& exe) {
+    std::wstring list;
+    for (const auto& extension : dz::assoc::Extensions()) {
+        wchar_t path[MAX_PATH];
+        DWORD size = MAX_PATH;
+        if (SUCCEEDED(AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, extension.c_str(), L"open", path, &size)) &&
+            CompareStringOrdinal(path, -1, exe.c_str(), -1, TRUE) == CSTR_EQUAL)
+            continue;
+        list += (list.empty() ? L"" : L", ") + extension;
+    }
+    return list;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
@@ -128,7 +145,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     const std::wstring question = std::wstring(dz::setup::kWarning) +
         L"\n\nDeZippa " + dz::setup::kVersion + L" will be installed for the current user only, in:\n" + options.dir +
-        L"\n\nIt adds DeZippa to \u201cOpen with\u201d for archive files. The executables are not signed by a recognised publisher."
+        L"\n\nIt makes DeZippa the app for the supported archive files. The executables are not signed by a recognised publisher."
         L"\n\nInstall?";
     if (!quiet && MessageBoxW(nullptr, question.c_str(), kTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
         return 3;
@@ -161,6 +178,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (self.empty()) return Report(Result::Failed, quiet, L"");
     files.push_back({kUninstaller, self.data(), self.size()});
 
-    return Report(dz::setup::Install(files, options), quiet,
-                  L"DeZippa is installed.\n\nExperimental pre-release \u2014 not production-ready.");
+    const Result result = dz::setup::Install(files, options);
+    const int code = Report(result, quiet, L"DeZippa is installed.\n\nExperimental pre-release \u2014 not production-ready.");
+    if (quiet || result != Result::Ok) return code;
+    const std::wstring held = HeldElsewhere(options.dir + L"\\DeZippa.exe");
+    if (held.empty()) return code;
+    const std::wstring ask = L"Windows does not yet open these file types with DeZippa:\n\n" + held +
+        L"\n\nOnly you can confirm that. Open Windows Settings to assign them to DeZippa?";
+    if (MessageBoxW(nullptr, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES)
+        ShellExecuteW(nullptr, L"open", L"ms-settings:defaultapps?registeredAppUser=DeZippa", nullptr, nullptr,
+                      SW_SHOWNORMAL);
+    return code;
 }

@@ -164,6 +164,7 @@ Result Install(const std::vector<File>& files, const Options& options) {
 
     assoc::Options assoc;
     assoc.root = options.root;
+    assoc.takeDefaults = true;
     if (assoc::Register(dir + L"\\DeZippa.exe", assoc) != assoc::Result::Ok) return undo();
     associated = true;
     if (!passed(kAssociated)) return undo();

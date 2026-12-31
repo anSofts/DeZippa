@@ -394,6 +394,37 @@ void Associations() {
     Check("assoc-rimozione-tutto-o-niente", dz::assoc::Unregister(options) == Result::Failed && scratch.All() == old);
     options.failAt = -1;
 
+    // L'installer prende anche il predefinito di ogni estensione e lo restituisce alla rimozione.
+    options.takeDefaults = true;
+    for (const bool foreign : {false, true}) {
+        const std::wstring before = reset(foreign);
+        const bool ok = dz::assoc::Register(exe, options) == Result::Ok;
+        const std::wstring once = scratch.All();
+        const bool again = dz::assoc::Register(exe, options) == Result::Ok && scratch.All() == once;
+        bool taken = true;
+        for (const auto& extension : dz::assoc::Extensions())
+            taken = taken && scratch.Get((L"Software\\Classes\\" + extension).c_str(), L"") == L"anSofts.DeZippa" + extension;
+        const bool named = scratch.Get(L"Software\\Classes\\anSofts.DeZippa.7z", L"") == L"DeZippa 7Z File";
+        const bool removed = dz::assoc::Unregister(options) == Result::Ok && scratch.All() == before;
+        Check(foreign ? "assoc-predefinite-su-configurazione-altrui" : "assoc-predefinite-su-configurazione-pulita",
+              ok && again && taken && named && removed);
+    }
+    bool restored = true;
+    for (int step = 0; step < dz::assoc::Steps(true); ++step) {
+        const std::wstring before = reset(true);
+        options.failAt = step;
+        if (dz::assoc::Register(exe, options) != Result::Failed || scratch.All() != before) restored = false;
+    }
+    options.failAt = -1;
+    Check("assoc-predefinite-ripristino-a-ogni-passo", restored);
+    reset(true);
+    dz::assoc::Register(exe, options);
+    scratch.Set(L"Software\\Classes\\.zip", L"", L"Altro.zip");  // scelta successiva dell'utente
+    dz::assoc::Unregister(options);
+    Check("assoc-predefinite-scelta-successiva-conservata",
+          scratch.Get(L"Software\\Classes\\.zip", L"") == L"Altro.zip");
+    options.takeDefaults = false;
+
     // Il processo viene terminato a meta': figlio di questa prova, subito prima della conferma.
     for (const bool removing : {false, true}) {
         const std::wstring before = reset(true);

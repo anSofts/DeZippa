@@ -87,7 +87,7 @@ else()
         add_executable(DeZippaSetup WIN32 src/setup/main.cpp src/setup/setup.cpp src/gui/associations.cpp
             "${setup_rc}" resources/app.manifest)
         target_include_directories(DeZippaSetup PRIVATE src/gui)
-        target_link_libraries(DeZippaSetup PRIVATE dzcore shell32 advapi32 ktmw32 ole32)
+        target_link_libraries(DeZippaSetup PRIVATE dzcore shell32 advapi32 ktmw32 ole32 shlwapi)
         dz_resources(DeZippaSetup "DeZippa Setup - experimental pre-release")
         add_dependencies(DeZippaSetup DeZippa DeZippaWorker)
         set_source_files_properties("${setup_rc}" PROPERTIES OBJECT_DEPENDS

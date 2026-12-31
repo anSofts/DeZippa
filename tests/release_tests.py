@@ -73,6 +73,22 @@ def installation_residue():
     return [s for s in (".new", ".old", ".trash") if Path(str(INSTALL) + s).exists()]
 
 
+def shell_type(extension):
+    """Il nome nella colonna Tipo di Explorer."""
+    name = ctypes.create_unicode_buffer(1024)
+    size = wintypes.DWORD(len(name))
+    ctypes.windll.shlwapi.AssocQueryStringW(0, 3, extension, None, name, ctypes.byref(size))
+    return name.value
+
+
+def opens_with(extension, exe):
+    """True se Windows, scelte dell'utente comprese, apre l'estensione con questo programma."""
+    path = ctypes.create_unicode_buffer(1024)
+    size = wintypes.DWORD(len(path))
+    result = ctypes.windll.shlwapi.AssocQueryStringW(0, 2, extension, "open", path, ctypes.byref(size))
+    return result == 0 and path.value.lower() == str(exe).lower()
+
+
 def answer(app, password):
     """Scrive la password nella finestra aperta e attende che si chiuda."""
     dialog = app.wait("password")
@@ -204,6 +220,13 @@ def main():
         wrong = [e for e in g.EXTENSIONS
                  if g.value(g.CLASSES + f"anSofts.DeZippa{e}\\shell\\open\\command") != command]
         t.check("associazioni-registrate", not wrong and g.snapshot()["scelte"] == before["scelte"], str(wrong))
+        taken = [e for e in g.EXTENSIONS if g.value(g.CLASSES + e) != f"anSofts.DeZippa{e}"]
+        named = [e for e in g.EXTENSIONS
+                 if g.value(g.CLASSES + f"anSofts.DeZippa{e}") != f"DeZippa {e[1:].upper()} File"]
+        t.check("estensioni-abbinate", not taken, str(taken))
+        t.check("nome-del-tipo", not named, str(named))
+        print("aperte da Windows con DeZippa: " + " ".join(e for e in g.EXTENSIONS if opens_with(e, exe)))
+        print("colonna Tipo: " + "; ".join(f"{e}={shell_type(e)}" for e in g.EXTENSIONS))
         t.check("profilo-creato", profile() == (True, True), str(profile()))
 
         small = g.make_zip(t.fixture("piccoli") / "piccolo.zip", "ciao.txt", b"ciao")

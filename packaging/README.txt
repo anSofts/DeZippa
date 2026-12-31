@@ -14,8 +14,10 @@ SIGNATURE
 
 INSTALL (current user only, no administrator)
   Run DeZippa-0.1.0-pre1-x64-setup.exe. Files go to %LOCALAPPDATA%\Programs\DeZippa.
-  DeZippa is added to "Open with"; your default apps are not changed. To make it the default for a
-  type: right-click a file > Open with > Choose another app > DeZippa > Always.
+  The installer assigns every supported archive type to DeZippa. Windows only lets you confirm some of
+  them: types for which you had already chosen an app, and often .tar .bz2 .tbz2 .xz .txz .zst .tzst.
+  The installer lists them and offers to open Settings, where you can assign them to DeZippa.
+  Uninstalling restores the previous assignments.
   Running a newer setup updates the installation.
 
 UNINSTALL
