@@ -20,6 +20,20 @@ dzproto (processo principale)                    DeZippaWorker.exe (AppContainer
 
 Il processo principale non contiene l'adapter e non carica `7z.dll` (verificato sui moduli caricati durante un'estrazione).
 
+## Applicazione (`src/gui`)
+
+`DeZippa.exe` e `dzproto.exe` sono due facce dello stesso `dzcore`: stesse regole di destinazione, limiti e isolamento.
+
+- Ogni argomento è un archivio; si estraggono uno alla volta. Esplora file avvia un processo per archivio.
+- L'estrazione gira in un thread; il thread dell'interfaccia mostra la finestra solo dopo 500 ms, senza attivarla, e legge l'avanzamento da due contatori atomici. La barra è determinata solo se l'archivio dichiara il totale.
+- La password si chiede quando il worker la richiede. Se è errata, il tentativo è già annullato per intero e si ripete l'estrazione con una nuova richiesta.
+- Annulla, Esc, chiusura della finestra e rinuncia alla password segnalano lo stesso evento usato dalla CLI: il worker è terminato e l'uscita è annullata. Nessun messaggio.
+- Testi e dialoghi stanno in `resources/ui.rc`: una traduzione aggiunge un blocco `LANGUAGE`. Il manifest dichiara `asInvoker`, controlli comuni 6, DPI per monitor e percorsi lunghi.
+
+Le associazioni per utente sono descritte in [associazioni-windows.md](associazioni-windows.md). Di un RAR si accetta solo il primo volume.
+
+Codice di uscita: il valore di `dz::Status` (0 riuscito, 1 annullato), 64 senza argomenti. I collegamenti ignorati non producono messaggi.
+
 ## Decoder Abstraction Layer (`src/core/types.h`)
 
 - `Decoder::Extract(richiesta, sink)`: da volumi forniti, con ricerca libera.
@@ -74,7 +88,7 @@ Byte, voci, rapporto di espansione e spazio libero sono controllati dal processo
 
 ## Risorse grafiche
 
-`resources/resources.cmake` genera per ogni eseguibile un `.rc` da `resources/dezippa.rc.in` (icone e VERSIONINFO) a partire da `assets/icons/`. Gruppo 1: applicazione; 101 e 102: archivio chiaro e scuro, solo nel frontend, per le future associazioni (non registrate). `assets/branding/` e `assets/marketing/` non entrano nei binari. `tests/resource_tests.py` confronta le risorse compilate con i file ICO.
+`resources/resources.cmake` genera per ogni eseguibile un `.rc` da `resources/dezippa.rc.in` (icone e VERSIONINFO) a partire da `assets/icons/`. Gruppo 1: applicazione; 101 e 102: archivio chiaro e scuro, in `DeZippa.exe` e `dzproto.exe`, per le future associazioni (non registrate). `assets/branding/` e `assets/marketing/` non entrano nei binari. `tests/resource_tests.py` confronta le risorse compilate con i file ICO.
 
 ## Mark of the Web
 
@@ -86,7 +100,7 @@ Byte, voci, rapporto di espansione e spazio libero sono controllati dal processo
 | Marchio illeggibile, o scrittura fallita su volume che li supporta | l'estrazione fallisce e viene annullata |
 | Cartelle | non marcate |
 
-Legge al massimo 4 KiB di `Zone.Identifier`. L'interfaccia grafica dovrà mostrare l'avviso: proposta, non implementata.
+Legge al massimo 4 KiB di `Zone.Identifier`. `DeZippa.exe` non mostra l'avviso.
 
 ## Residui dopo un arresto forzato
 

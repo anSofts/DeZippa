@@ -43,6 +43,12 @@ Limits DefaultLimits() {
     return limits;
 }
 
+std::wstring DefaultJournalDir() {
+    wchar_t local[32768];
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768);
+    return n && n < 32768 ? std::wstring(local) + L"\\Dezippa\\journal" : std::wstring();
+}
+
 Format Detect(const std::wstring& path) {
     File file(path);
     if (file.h == INVALID_HANDLE_VALUE) return Format::Unknown;
@@ -58,15 +64,20 @@ Format Detect(const std::wstring& path) {
 }
 
 Outcome Extract(const std::wstring& archivePath, PasswordProvider* passwords, const Limits& limits,
-                const std::wstring& journalDir, const Isolation& isolation) {
+                const std::wstring& journalDir, const Isolation& isolation, Progress* progress) {
     Outcome outcome;
+    // Un archivio che non si apre non e' un formato sconosciuto.
+    if (const File probe(archivePath); probe.h == INVALID_HANDLE_VALUE) {
+        outcome.status = GetLastError() == ERROR_ACCESS_DENIED ? Status::AccessDenied : Status::IoError;
+        return outcome;
+    }
     const Format format = Detect(archivePath);
     if (format == Format::Unknown) {
         outcome.status = Status::Unsupported;
         return outcome;
     }
 
-    Destination destination(archivePath, limits, journalDir);
+    Destination destination(archivePath, limits, journalDir, progress);
     Status status = destination.Prepare();
     if (status == Status::Ok)
         status = DecodeIsolated(isolation, archivePath, format, passwords, limits, destination, outcome.worker);

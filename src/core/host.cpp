@@ -154,7 +154,8 @@ Status DecodeIsolated(const Isolation& isolation, const std::wstring& path, Form
     job.limits = limits;
     if (!describe) {
         job.name = volumes.Main();
-        if (!volumes.Give(job.name, worker.process, job.handle, job.size)) return Status::IoError;
+        if (!volumes.Give(job.name, worker.process, job.handle, job.size))
+            return GetLastError() == ERROR_ACCESS_DENIED ? Status::AccessDenied : Status::IoError;
     }
 
     Status status;

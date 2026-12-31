@@ -11,8 +11,9 @@ namespace dz {
 
 class Destination final : public EntrySink {
 public:
-    Destination(const std::wstring& archivePath, const Limits& limits, const std::wstring& journalDir = {})
-        : archive_(archivePath), journalDir_(journalDir), limits_(limits) {}
+    Destination(const std::wstring& archivePath, const Limits& limits, const std::wstring& journalDir = {},
+                Progress* progress = nullptr)
+        : archive_(archivePath), journalDir_(journalDir), limits_(limits), progress_(progress) {}
     ~Destination() override;  // se non pubblicata, elimina solo cio' che ha creato
 
     Status Prepare();
@@ -34,6 +35,7 @@ private:
 
     std::wstring archive_, journalDir_, folder_, stagingName_;
     Limits limits_;
+    Progress* progress_;
     Journal journal_;
     std::set<fs::Id> owned_;
     void* parent_ = nullptr;   // cartella dell'archivio

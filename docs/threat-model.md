@@ -1,6 +1,6 @@
 # Threat model
 
-Aggiornato dopo il ciclo 1C (31/12/2026). Sostituisce il [documento 05](fase1/05-threat-model.md).
+Aggiornato dopo il ciclo 2; in precedenza dopo il ciclo 1C (31/12/2026). Sostituisce il [documento 05](fase1/05-threat-model.md).
 
 **Non fidato:** contenuto e nome dell'archivio, voci, metadati, volumi; **il processo worker**; il registro dei residui viene comunque convalidato. **Fidati:** sistema operativo, utente, processo principale e binari installati.
 
@@ -35,6 +35,20 @@ Aggiornato dopo il ciclo 1C (31/12/2026). Sostituisce il [documento 05](fase1/05
 | Messaggi IPC malformati | macchina a stati e limiti | 18 comportamenti ostili; fuzzing del lettore |
 | Bloccare il padre | timeout di inattività, limite CPU, annullamento | suite |
 | Falsificare l'esito | esiti del padre non accettati | suite |
+
+## Frontend e integrazione con la shell (ciclo 2)
+
+| Minaccia | Contromisura | Stato della verifica |
+|---|---|---|
+| Decoder nel processo con interfaccia | `DeZippa.exe` usa lo stesso `dzcore`: `7z.dll` solo nel worker | prova sui moduli caricati |
+| Nome di file usato come comando o formato | si passa tra virgolette; nei testi è solo sostituito a `%1` | percorsi Unicode e con spazi; non provati nomi con caratteri di controllo bidirezionali |
+| Nome ingannevole nelle finestre | nessuna | **aperto**: il nome dell'archivio è mostrato com'è |
+| Password nell'interfaccia | campo mascherato, buffer e campo azzerati, mai su disco o riga di comando | revisione del codice; la memoria interna del controllo Windows non è sotto il nostro controllo |
+| Un altro processo dello stesso utente che pilota le finestre | nessuna: può già leggere gli stessi file | accettato |
+| Sostituzione delle scelte dell'utente | si scrive solo in `OpenWithProgids` e chiavi proprie | confronto del registro prima e dopo |
+| Chiave di avvio che punta a un binario sostituito | installare in una cartella non scrivibile da altri | **aperto**: manca l'installer; in portable vale la protezione della cartella |
+| Volume successivo al primo che pubblica la sola coda | rifiuto se l'indice del volume RAR non è zero | suite RAR5; RAR4 non provato |
+| Risultati parziali dopo chiusura forzata | pubblicazione finale con rinomina; recupero al successivo avvio | prova con terminazione del processo |
 
 ## Altri
 

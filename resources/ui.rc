@@ -1,0 +1,60 @@
+// Testi e dialoghi. Inglese predefinito: una traduzione aggiunge un blocco LANGUAGE.
+#pragma code_page(65001)
+#include <windows.h>
+#include <commctrl.h>
+
+#include "resource.h"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_PROGRESS DIALOGEX 0, 0, 260, 66
+STYLE DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "DeZippa"
+FONT 9, "Segoe UI"
+BEGIN
+    ICON            "", IDC_APP_ICON, 8, 8, 20, 20
+    LTEXT           "", IDC_NAME, 36, 8, 216, 9, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT           "", IDC_OPERATION, 36, 20, 216, 9, SS_NOPREFIX
+    CONTROL         "", IDC_BAR, PROGRESS_CLASS, PBS_MARQUEE, 36, 32, 216, 8
+    PUSHBUTTON      "Cancel", IDCANCEL, 202, 46, 50, 14
+END
+
+IDD_PASSWORD DIALOGEX 0, 0, 240, 82
+STYLE DS_SHELLFONT | DS_CENTER | DS_SETFOREGROUND | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "DeZippa"
+FONT 9, "Segoe UI"
+BEGIN
+    // La richiesta precede il campo: e' il nome che le tecnologie assistive gli danno.
+    LTEXT           "", IDC_RETRY, 8, 28, 224, 9, SS_NOPREFIX
+    LTEXT           "", IDC_PROMPT, 8, 8, 224, 18, SS_NOPREFIX
+    EDITTEXT        IDC_EDIT, 8, 40, 224, 14, ES_PASSWORD | ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK", IDOK, 128, 62, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 182, 62, 50, 14
+END
+
+STRINGTABLE
+BEGIN
+    IDS_EXTRACTING      "Extracting…"
+    IDS_CANCELLING      "Cancelling…"
+    IDS_WAITING         "Waiting for password…"
+    IDS_PROMPT          "Enter the password for “%1”."
+    IDS_RETRY           "That password didn’t work. The archive may also be damaged."
+    IDS_FAILED          "Couldn’t extract “%1”."
+
+    // IDS_ERROR + dz::Status (2 = Unsupported, ...).
+    1002                "This archive format isn’t supported."
+    1003                "A password is required to extract this archive."
+    1004                "The password is wrong, or the archive is damaged."
+    1005                "The archive is damaged."
+    1006                "This multi-part archive is incomplete, or this isn’t its first part. Put all the parts in the same folder and open the first one."
+    1007                "The archive contains unsafe file names, so nothing was extracted."
+    1008                "The archive exceeds a safety limit, so nothing was extracted."
+    1009                "The archive couldn’t be read, or the files couldn’t be written. Check that no other program is using it."
+    1010                "The archive expands far beyond its size, which exceeds a safety limit. Nothing was extracted."
+    1011                "There isn’t enough free space on the disk."
+    1012                "The extraction process stopped unexpectedly."
+    1013                "DeZippa couldn’t start its secure extraction environment."
+    1014                "Access was denied. Check your permissions for the archive and its folder."
+END

@@ -1,5 +1,6 @@
 // Tipi del core. Nessun tipo di librerie di decompressione deve comparire qui.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -22,6 +23,7 @@ enum class Status {
     DiskFull,
     WorkerFailed,          // il processo di decodifica e' terminato o ha violato il protocollo
     IsolationUnavailable,  // non si puo' creare l'ambiente isolato: non si decodifica altrimenti
+    AccessDenied,          // deciso solo dal processo principale: archivio o cartella non accessibili
 };
 
 enum class Format { Unknown, Zip, SevenZip, Rar4, Rar5, Tar, Gzip, Bzip2, Xz, Zstd };
@@ -49,6 +51,11 @@ struct Limits {
         if (!maxRatio || output <= ratioFloor) return false;
         return output / maxRatio >= (input ? input : 1);
     }
+};
+
+// Avanzamento leggibile da un altro thread. total viene dall'archivio (non fidato): 0 = ignoto.
+struct Progress {
+    std::atomic<std::uint64_t> done{0}, total{0};
 };
 
 // Riceve il contenuto decodificato. E' il confine di scrittura, non una sandbox.

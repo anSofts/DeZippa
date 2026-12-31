@@ -1,5 +1,6 @@
 // Unico file che conosce le interfacce di 7-Zip (header LGPL, vedi THIRD-PARTY.md).
 #include <windows.h>
+#include <cstring>
 #include <oleauto.h>
 
 #include "Common/MyInitGuid.h"
@@ -439,6 +440,19 @@ std::uint64_t AddNumberedParts(InStream& in, const ExtractRequest& request) {
     }
     return added;
 }
+// L'intestazione 7z dice dove finisce l'archivio: se i volumi presenti sono piu' corti, ne manca uno.
+bool SevenZipTruncated(InStream& in) {
+    unsigned char head[32]{};
+    UInt32 got = 0;
+    if (in.Seek(0, 0, nullptr) != S_OK || in.Read(head, sizeof(head), &got) != S_OK || got != sizeof(head))
+        return false;
+    UInt64 offset = 0, size = 0;
+    std::memcpy(&offset, head + 12, 8);
+    std::memcpy(&size, head + 20, 8);
+    const UInt64 total = in.Total() - sizeof(head);
+    return offset > total || size > total - offset;
+}
+
 class SevenZipDecoder final : public Decoder {
 public:
     explicit SevenZipDecoder(const std::wstring& path) : library_(path) {}
@@ -462,8 +476,16 @@ public:
         if (session.passwordMissing) return Status::PasswordRequired;
         if (opened != S_OK) {
             if (session.missingVolume) return Status::MissingVolume;
+            if (request.format == Format::SevenZip && request.name.ends_with(L".001") && SevenZipTruncated(*in.p))
+                return Status::MissingVolume;
             if (opened == E_OUTOFMEMORY) return Status::LimitExceeded;
             return session.passwordAsked ? Status::WrongPasswordOrCorrupt : Status::Corrupt;
+        }
+        // Aperto un volume successivo al primo: si estrarrebbe solo la coda dell'archivio.
+        if (request.format == Format::Rar4 || request.format == Format::Rar5) {
+            Property index;
+            if (archive.p->GetArchiveProperty(kpidVolumeIndex, &index.v) == S_OK && index.Number().value_or(0) > 0)
+                return Status::MissingVolume;
         }
         UInt32 count = 0;
         if (archive.p->GetNumberOfItems(&count) != S_OK) return Status::Corrupt;

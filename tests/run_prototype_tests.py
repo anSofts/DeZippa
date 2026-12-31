@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 import corpus_tests
+import gui_tests
 import hardening_tests
 import isolation_tests
 import large_tests
@@ -189,6 +190,15 @@ def rar_formats(payload):
             expect_status(name + "-password-errata", first, "wrong-password-or-corrupt", "sbagliata")
     volumes = sorted((WORK / "fixtures" / "rar5-volumi").iterdir())
     expect_status("rar5-volume-mancante", volumes[0], "missing-volume")
+    # Volume successivo al primo: non deve pubblicare la sola coda, anche se li' inizia un file.
+    for index, volume in enumerate(volumes[1:], 2):
+        folder = case(f"rar5-volume-{index}")
+        for each in volumes:
+            shutil.copy(each, folder / each.name)
+        r = run(folder / volume.name)
+        others = sorted(p.name for p in folder.iterdir() if p.suffix != ".rar")
+        check(f"rar5-volume-successivo-{index}", r["status"] == "missing-volume" and not others,
+              f"{r['status']} residui={others}")
 
 
 def zip_of(name, entries):
@@ -420,6 +430,7 @@ def main():
     hardening_tests.crash_recovery(sys.modules[__name__])
     isolation_tests.run(sys.modules[__name__])
     resource_tests.run(sys.modules[__name__])
+    gui_tests.run(sys.modules[__name__])
     if "--large" in sys.argv:
         large_tests.run(sys.modules[__name__])
 

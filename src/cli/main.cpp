@@ -46,7 +46,7 @@ const char* Name(dz::Status s) {
     static const char* names[] = {"ok", "cancelled", "unsupported", "password-required",
                                   "wrong-password-or-corrupt", "corrupt", "missing-volume", "unsafe-entry",
                                   "limit-exceeded", "io-error", "ratio-exceeded", "disk-full", "worker-failed",
-                                  "isolation-unavailable"};
+                                  "isolation-unavailable", "access-denied"};
     return names[static_cast<int>(s)];
 }
 
@@ -68,9 +68,7 @@ int wmain(int argc, wchar_t** argv) {
     dz::Limits limits = dz::DefaultLimits();
     dz::Isolation isolation;
     isolation.workerPath = dz::DefaultWorkerPath();
-    wchar_t local[32768];
-    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768);
-    if (n && n < 32768) journal = std::wstring(local) + L"\\Dezippa\\journal";
+    journal = dz::DefaultJournalDir();
 
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];

@@ -11,13 +11,15 @@ constexpr std::uint64_t kSpaceCheckEvery = 64ull << 20;
 
 Status FromNt(NTSTATUS status) {
     if (status == fs::kDiskFull) return Status::DiskFull;
+    if (status == fs::kAccessDenied) return Status::AccessDenied;
     if (status == fs::kNotDirectory || status == fs::kCollision || status == fs::kReparse) return Status::UnsafeEntry;
     return Status::IoError;
 }
 
 Status FromLastError() {
     const DWORD error = GetLastError();
-    return error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL ? Status::DiskFull : Status::IoError;
+    if (error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL) return Status::DiskFull;
+    return error == ERROR_ACCESS_DENIED ? Status::AccessDenied : Status::IoError;
 }
 
 }  // namespace
@@ -53,7 +55,7 @@ Status Destination::Prepare() {
     // La cartella dell'archivio e' scelta dall'utente: qui i reparse point sono legittimi.
     parent_ = CreateFileW(fs::Long(folder_ + L"\\").c_str(), fs::kDirAccess, FILE_SHARE_READ | FILE_SHARE_WRITE,
                           nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (parent_ == INVALID_HANDLE_VALUE) { parent_ = nullptr; return Status::IoError; }
+    if (parent_ == INVALID_HANDLE_VALUE) { parent_ = nullptr; return FromLastError(); }
 
     DWORD flags = 0;
     wchar_t filesystem[16]{};
@@ -128,7 +130,9 @@ Status Destination::Check(std::uint64_t output) const {
 // Dimensione dichiarata dall'archivio: permette di rifiutare prima di scrivere.
 Status Destination::Expect(std::uint64_t total) {
     const Status status = Check(total);
-    return status != Status::Ok ? status : CheckFreeSpace(total);
+    if (status != Status::Ok) return status;
+    if (progress_) progress_->total = total;
+    return CheckFreeSpace(total);
 }
 
 Status Destination::Begin(const Entry& entry) {
@@ -183,7 +187,7 @@ Status Destination::Begin(const Entry& entry) {
         if (status != fs::kCollision && status != fs::kIsDirectory) break;
     }
     if (current != staging_) CloseHandle(current);
-    return status == fs::kDiskFull ? Status::DiskFull : Status::IoError;
+    return FromNt(status) == Status::UnsafeEntry ? Status::IoError : FromNt(status);
 }
 
 Status Destination::Write(const void* data, std::size_t size) {
@@ -191,6 +195,7 @@ Status Destination::Write(const void* data, std::size_t size) {
     const Status limit = Check(bytes_ + size);
     if (limit != Status::Ok) return limit;
     bytes_ += size;
+    if (progress_) progress_->done = bytes_;
     if (bytes_ >= nextSpaceCheck_) {  // altri programmi possono consumare spazio nel frattempo
         nextSpaceCheck_ = bytes_ + kSpaceCheckEvery;
         const Status space = CheckFreeSpace(size);
@@ -256,7 +261,10 @@ Status Destination::Publish(std::wstring& result) {
             status = Status::Ok;
             break;
         }
-        if (renamed != fs::kCollision) break;
+        if (renamed != fs::kCollision) {
+            status = FromNt(renamed) == Status::AccessDenied ? Status::AccessDenied : Status::IoError;
+            break;
+        }
     }
     if (item != staging_) CloseHandle(item);
     if (status != Status::Ok) return status;

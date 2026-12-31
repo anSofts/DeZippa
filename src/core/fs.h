@@ -17,6 +17,7 @@ constexpr NTSTATUS kCollision = static_cast<NTSTATUS>(0xC0000035L);
 constexpr NTSTATUS kNotDirectory = static_cast<NTSTATUS>(0xC0000103L);
 constexpr NTSTATUS kIsDirectory = static_cast<NTSTATUS>(0xC00000BAL);
 constexpr NTSTATUS kReparse = static_cast<NTSTATUS>(0xC000050BL);
+constexpr NTSTATUS kAccessDenied = static_cast<NTSTATUS>(0xC0000022L);
 constexpr NTSTATUS kDiskFull = static_cast<NTSTATUS>(0xC000007FL);
 
 constexpr ACCESS_MASK kDirAccess = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY |

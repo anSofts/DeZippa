@@ -8,14 +8,14 @@ Utility nativa per Windows che estrae un archivio compresso con un doppio clic, 
 
 ## Stato
 
-Ciclo 1C (isolamento del decoder) concluso: esiste una CLI di prova, **nessun prodotto utilizzabile né rilasci**. `7z.dll` gira in un processo separato in AppContainer. Risultati e limiti: [ciclo 1C](docs/ciclo1c/README.md).
+Ciclo 2 concluso, in attesa di review: `DeZippa.exe` estrae gli archivi passati come argomento, senza finestra principale; la CLI di prova resta `dzproto.exe`. **Nessuna associazione di file registrata, nessun installer, nessun rilascio.** `7z.dll` gira in un processo separato in AppContainer. Risultati e limiti: [ciclo 2](docs/ciclo2/README.md).
 
 ## Documenti
 
 - [Specifica di progetto](docs/SPECIFICA.md)
 - [Architettura](docs/architettura.md) e [decisione sul motore](docs/decisioni/0001-motore-di-estrazione.md)
 - [Protocollo IPC](docs/protocollo-ipc.md) e [threat model](docs/threat-model.md)
-- Risultati: [ciclo 1](docs/ciclo1/README.md), [ciclo 1B](docs/ciclo1b/README.md), [ciclo 1C](docs/ciclo1c/README.md)
+- Risultati: [ciclo 1](docs/ciclo1/README.md), [ciclo 1B](docs/ciclo1b/README.md), [ciclo 1C](docs/ciclo1c/README.md), [ciclo 2](docs/ciclo2/README.md)
 - Storico: [fase 1](docs/fase1/README.md), [fase 1.1](docs/fase1.1/README.md)
 
 ## Licenza
