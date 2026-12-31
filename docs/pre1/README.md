@@ -39,6 +39,21 @@ Il ramo è stato creato con le correzioni alla review in stato [CONDITIONAL PASS
 
 La prova dell'installer vero è stata ripetuta sui pacchetti firmati, con lo stesso esito.
 
-## Da verificare prima del tag
+## Verifiche prima del tag (31/12/2026)
 
-Finestre dell'installer (le prove usano `--quiet`), disinstallazione da Impostazioni, doppio clic in Explorer dopo l'installazione, archivi cifrati, annullamento e crash del worker sulla versione installata, pacchetto portable scompattato altrove, Windows 10 e le altre voci aperte.
+`tests/release_tests.py` sulla build firmata installata. **Il tag `v0.1.0-pre1` non va ancora creato:** tre voci sono aperte.
+
+| Voce richiesta | Stato | Come |
+|---|---|---|
+| Estrazione di archivi cifrati | **Verificato** | ZIP AES, 7z con intestazioni cifrate, RAR5: password errata, poi giusta; rinuncia alla password |
+| Annullamento | **Verificato** | pulsante Cancel durante l'estrazione |
+| Crash del worker | **Verificato** | `DeZippaWorker.exe` terminato: messaggio, uscita 12 |
+| Nessun file parziale pubblicato | **Verificato** | annullamento, crash, programma ucciso; il residuo si recupera all'estrazione successiva |
+| Nessun processo residuo | **Verificato** | dopo ogni caso |
+| Installazione pulita, aggiornamento, disinstallazione, profilo AppContainer | **Parzialmente verificato** | prova breve sui pacchetti firmati (installazione, uno ZIP, aggiornamento, disinstallazione, profilo tolto); la prova completa non è ancora girata perché DeZippa è installato e in uso |
+| Associazioni reversibili | **Parzialmente verificato** | prove `assoc-*`; il confronto del registro prima e dopo l'installer è nella prova completa, non ancora eseguita |
+| Doppio clic reale da Explorer | **Non verificato** | serve una persona: la prova non è automatizzata. DeZippa risultava impostata come predefinita per `.zip`, `.7z`, `.rar`, `.gz`, `.tgz` |
+
+Per chiudere: provare il doppio clic; disinstallare DeZippa; eseguire in un terminale `python -X utf8 tests\release_tests.py` (installa e disinstalla da sé).
+
+Non provati: finestre dell'installer, disinstallazione da Impostazioni con DeZippa scelta come predefinita, portable scompattato altrove. Restano aperte anche le voci delle [correzioni alla review](../fixes-2b/README.md).

@@ -161,7 +161,8 @@ def snapshot():
     keys += [CLASSES + "Applications\\DeZippa.exe", "Software\\anSofts",
              "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts"]
     state = {k: dump(k) for k in keys[:-1]}
-    state["scelte"] = {e: dump(keys[-1] + "\\" + e + "\\UserChoice") for e in EXTENSIONS}
+    state["scelte"] = {e: [dump(keys[-1] + "\\" + e + "\\" + c) for c in ("UserChoice", "UserChoiceLatest")]
+                       for e in EXTENSIONS}
     state["registrata"] = value("Software\\RegisteredApplications", "DeZippa")
     return state
 
