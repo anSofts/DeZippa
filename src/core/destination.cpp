@@ -295,16 +295,43 @@ Status Destination::MarkOfTheWeb(void* parent, const std::wstring& name) {
     return result;
 }
 
+void Destination::Remember(void* file) {
+    fs::Id id;
+    FILE_STANDARD_INFO standard{};
+    FILE_BASIC_INFO basic{};
+    if (fs::Identity(file, id) && GetFileInformationByHandleEx(file, FileStandardInfo, &standard, sizeof(standard)) &&
+        GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic)))
+        stamps_[id] = {standard.EndOfFile.QuadPart, basic.LastWriteTime.QuadPart};
+}
+
 Status Destination::End() {
     if (!file_) return Status::Ok;
     // Il marchio va scritto prima della pubblicazione; la data dopo, perche' scrivere lo stream la cambia.
     const Status marked = MarkOfTheWeb(fileParent_, fileName_);
-    if (marked == Status::Ok && mtime_) {
-        FILETIME time{static_cast<DWORD>(*mtime_), static_cast<DWORD>(*mtime_ >> 32)};
+    if (marked == Status::Ok) {
+        // La data si fissa sempre: cosi' non cambia piu' alla chiusura e si puo' ricontrollare.
+        FILETIME time;
+        GetSystemTimeAsFileTime(&time);
+        if (mtime_) time = {static_cast<DWORD>(*mtime_), static_cast<DWORD>(*mtime_ >> 32)};
         SetFileTime(file_, nullptr, nullptr, &time);
+        if (stable_) Remember(file_);
     }
     CloseFile();
     return marked;
+}
+
+// Creato da questa estrazione e, se e' un file, non modificato dopo.
+bool Destination::Unchanged(void* item) const {
+    fs::Id id;
+    if (fs::IsReparsePoint(item) || !fs::Identity(item, id) || !owned_.count(id)) return false;
+    if (fs::IsDirectory(item)) return true;
+    const auto stamp = stamps_.find(id);
+    FILE_STANDARD_INFO standard{};
+    FILE_BASIC_INFO basic{};
+    return stamp != stamps_.end() &&
+           GetFileInformationByHandleEx(item, FileStandardInfo, &standard, sizeof(standard)) &&
+           GetFileInformationByHandleEx(item, FileBasicInfo, &basic, sizeof(basic)) &&
+           standard.EndOfFile.QuadPart == stamp->second.size && basic.LastWriteTime.QuadPart == stamp->second.written;
 }
 
 // Ogni oggetto nella cartella di appoggio deve essere stato creato da questa estrazione.
@@ -315,7 +342,7 @@ bool Destination::OnlyOwned(void* directory, int depth) const {
         HANDLE child = nullptr;
         if (fs::OpenAt(directory, name, FILE_READ_ATTRIBUTES, FILE_OPEN, 0, child) < 0) return false;
         fs::Id id;
-        bool ours = !fs::IsReparsePoint(child) && fs::Identity(child, id) && owned_.count(id);
+        bool ours = fs::Identity(child, id) && Unchanged(child);
         const bool folder = ours && fs::IsDirectory(child);
         CloseHandle(child);
         if (folder) {
@@ -329,6 +356,7 @@ bool Destination::OnlyOwned(void* directory, int depth) const {
     return true;
 }
 
+// Il controllo si ripete dopo la rinomina: cio' che fosse comparso nel frattempo annulla la pubblicazione.
 Status Destination::Publish(std::wstring& result) {
     CloseFile();
     if (stable_ && !OnlyOwned(staging_, 0)) return Status::UnsafeEntry;
@@ -336,20 +364,25 @@ Status Destination::Publish(std::wstring& result) {
     if (!fs::List(staging_, top)) return Status::IoError;
 
     HANDLE item = staging_;
-    std::wstring wanted = paths::BaseName(archive_);
+    std::wstring original = stagingName_, wanted = paths::BaseName(archive_);
     bool directory = true;
     if (top.size() == 1) {
-        wanted = top[0];
-        if (fs::OpenAt(staging_, wanted, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, 0, item) < 0)
+        original = wanted = top[0];
+        // I diritti di lettura della cartella servono al controllo dopo la rinomina: riaprirla non si puo',
+        // perche' le aperture non condividono la cancellazione e questo handle ha DELETE.
+        if (fs::OpenAt(staging_, wanted, DELETE | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | FILE_TRAVERSE,
+                       FILE_OPEN, 0, item) < 0)
             return Status::IoError;
         directory = fs::IsDirectory(item);
     }
+    if (beforeRename) beforeRename();
+
     Status status = Status::IoError;
+    std::wstring name;
     for (int n = 1; n <= 1000; ++n) {
-        const std::wstring name = paths::Numbered(wanted, n, directory);
+        name = paths::Numbered(wanted, n, directory);
         const NTSTATUS renamed = fs::RenameAt(item, parent_, name);
         if (renamed >= 0) {
-            result = folder_ + L"\\" + name;
             status = Status::Ok;
             break;
         }
@@ -358,8 +391,32 @@ Status Destination::Publish(std::wstring& result) {
             break;
         }
     }
+
+    bool removeItem = false;
+    if (status == Status::Ok && stable_) {
+        bool intact = true;
+        if (item == staging_) {
+            intact = OnlyOwned(staging_, 0);
+        } else {
+            intact = Unchanged(item) && (!directory || OnlyOwned(item, 0));
+        }
+        if (!intact) {
+            status = Status::UnsafeEntry;
+            // Si torna indietro; se non si puo', si elimina il nostro e il resto resta dov'e'.
+            removeItem = fs::RenameAt(item, item == staging_ ? parent_ : staging_, original) < 0 && item != staging_;
+        }
+    }
+    if (removeItem) {
+        if (directory) {
+            fs::Removal removal;
+            fs::RemoveOwned(item, owned_, removal);
+        }
+        fs::Delete(item);
+    }
     if (item != staging_) CloseHandle(item);
     if (status != Status::Ok) return status;
+
+    result = folder_ + L"\\" + name;
     published_ = true;
     if (top.size() == 1) fs::Delete(staging_);  // vuota
     journal_.Remove();

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <string>
 #include <thread>
@@ -129,6 +130,16 @@ void Write(const std::wstring& path, const std::string& content) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     DWORD written = 0;
     WriteFile(h, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+    CloseHandle(h);
+}
+
+// Come un programma che scrive in un file che altri tengono aperto.
+void Append(const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    DWORD written = 0;
+    if (h == INVALID_HANDLE_VALUE) return;
+    WriteFile(h, " aggiunta", 9, &written, nullptr);
     CloseHandle(h);
 }
 
@@ -371,20 +382,53 @@ void Associations() {
     options.failAt = -1;
     Check("assoc-ripristino-a-ogni-passo", rolledBack);
 
-    // Anche quando la registrazione sostituisce valori di una precedente.
+    // Anche quando la registrazione sostituisce valori di una precedente, e anche la rimozione.
     reset(true);
     dz::assoc::Register(L"C:\\vecchio\\DeZippa.exe", options);
     const std::wstring old = scratch.All();
     options.failAt = dz::assoc::Steps() - 1;
     Check("assoc-ripristino-dei-valori-precedenti",
           dz::assoc::Register(exe, options) == Result::Failed && scratch.All() == old);
-    options.failRestore = true;
-    Check("assoc-ripristino-incompleto-segnalato", dz::assoc::Register(exe, options) == Result::Incomplete);
-    options = {};
-    options.root = scratch.key;
-    Check("assoc-rimozione-dopo-un-guasto", dz::assoc::Unregister(options) == Result::Ok &&
-                                                scratch.Get(L"Software\\RegisteredApplications", L"DeZippa") == L"-" &&
-                                                scratch.Get(L"Software\\Classes\\.zip", L"") == L"WinRAR.ZIP");
+    options.failAt = 20;
+    Check("assoc-rimozione-tutto-o-niente", dz::assoc::Unregister(options) == Result::Failed && scratch.All() == old);
+    options.failAt = -1;
+
+    // Il processo viene terminato a meta': figlio di questa prova, subito prima della conferma.
+    for (const bool removing : {false, true}) {
+        const std::wstring before = reset(true);
+        if (removing) dz::assoc::Register(exe, options);
+        const std::wstring expected = scratch.All();
+        wchar_t self[MAX_PATH];
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        std::wstring command = L"\"" + std::wstring(self) + L"\" --muori " + (removing ? L"rimozione " : L"registrazione ") +
+                               scratch.path;
+        STARTUPINFOW startup{sizeof(startup)};
+        PROCESS_INFORMATION child{};
+        DWORD code = 0;
+        if (CreateProcessW(self, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &child)) {
+            WaitForSingleObject(child.hProcess, 60'000);
+            GetExitCodeProcess(child.hProcess, &code);
+            CloseHandle(child.hThread);
+            CloseHandle(child.hProcess);
+        }
+        const bool untouched = code == 77 && scratch.All() == expected;
+        // E dopo si puo' ripetere: nessun blocco ne' stato a meta'.
+        const bool usable = (removing || dz::assoc::Register(exe, options) == Result::Ok) &&
+                            dz::assoc::Unregister(options) == Result::Ok && scratch.All() == before;
+        Check(removing ? "assoc-processo-terminato-in-rimozione" : "assoc-processo-terminato-in-registrazione",
+              untouched && usable);
+    }
+
+    // L'icona segue il tema chiaro o scuro al momento della registrazione.
+    for (const DWORD light : {DWORD{1}, DWORD{0}}) {
+        reset(false);
+        RegSetKeyValueW(scratch.key, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"AppsUseLightTheme", REG_DWORD, &light, sizeof(light));
+        dz::assoc::Register(exe, options);
+        Check(light ? "assoc-icona-tema-chiaro" : "assoc-icona-tema-scuro",
+              scratch.Get(L"Software\\Classes\\anSofts.DeZippa.zip\\DefaultIcon", L"") ==
+                  L"\"" + exe + (light ? L"\",-101" : L"\",-102"));
+    }
 
     // Aggiunte di altri dentro le nostre chiavi, fatte dopo la registrazione.
     reset(true);
@@ -438,14 +482,115 @@ void Secrets() {
     Check("segreti-azzerata-tutta-la-capacita", clean);
 }
 
+// Cio' che compare tra il controllo e la rinomina non deve restare pubblicato.
+void LateChanges() {
+    // Senza interferenze si pubblica, qualunque sia la forma del contenuto.
+    struct Shape {
+        const char* name;
+        const wchar_t* label;
+        const wchar_t* first;
+        const wchar_t* second;
+        const wchar_t* expected;
+    };
+    for (const Shape s : {Shape{"pubblicazione-unica-cartella", L"forma-cartella", L"dentro/sotto/uno.txt", L"dentro/due.txt",
+                                L"\\dentro\\sotto\\uno.txt"},
+                          Shape{"pubblicazione-unico-file", L"forma-file", L"uno.txt", nullptr, L"\\uno.txt"},
+                          Shape{"pubblicazione-piu-elementi", L"forma-piu", L"uno.txt", L"c/due.txt", L"\\a\\c\\due.txt"}}) {
+        const std::wstring folder = Folder(s.label);
+        Write(folder + L"\\a.zip", "PK");
+        dz::Destination destination(folder + L"\\a.zip", dz::Limits{});
+        Status status = destination.Prepare();
+        AddFile(destination, s.first, "uno");
+        if (s.second) AddFile(destination, s.second, "due");
+        std::wstring output;
+        if (status == Status::Ok) status = destination.Publish(output);
+        Check(s.name, status == Status::Ok && GetFileAttributesW((folder + s.expected).c_str()) != INVALID_FILE_ATTRIBUTES);
+    }
+
+    struct Case {
+        const char* name;
+        const wchar_t* label;
+        bool folderTop, single, modify;
+    };
+    for (const Case c : {Case{"pubblicazione-inserimento-tardivo", L"tardi-insieme", false, false, false},
+                         Case{"pubblicazione-inserimento-in-unica-cartella", L"tardi-cartella", true, true, false},
+                         Case{"pubblicazione-file-unico-modificato", L"tardi-file", false, true, true},
+                         Case{"pubblicazione-contenuto-modificato", L"tardi-modifica", false, false, true}}) {
+        const std::wstring folder = Folder(c.label);
+        Write(folder + L"\\a.zip", "PK");
+        std::wstring output;
+        Status status;
+        std::wstring changed;
+        {
+            dz::Destination destination(folder + L"\\a.zip", dz::Limits{});
+            status = destination.Prepare();
+            AddFile(destination, c.folderTop ? L"dentro/uno.txt" : L"uno.txt", "uno");
+            if (!c.single) AddFile(destination, L"due.txt", "due");
+            changed = Staging(folder) + (c.modify ? L"\\uno.txt" : c.folderTop ? L"\\dentro\\estraneo" : L"\\estraneo");
+            destination.beforeRename = [&] { c.modify ? Append(changed) : Write(changed, "altrui e piu' lungo"); };
+            if (status == Status::Ok) status = destination.Publish(output);
+        }
+        bool nothing = true;
+        for (const wchar_t* name : {L"a", L"uno.txt", L"dentro", L"due.txt"})
+            nothing = nothing && GetFileAttributesW((folder + L"\\" + name).c_str()) == INVALID_FILE_ATTRIBUTES;
+        // Cio' che e' di altri resta nella cartella di appoggio; il nostro viene tolto.
+        const bool kept = c.modify || Read(changed) == "altrui e piu' lungo";
+        Check(c.name, status == Status::UnsafeEntry && output.empty() && nothing && kept);
+    }
+
+    // Un altro programma continua a infilare file mentre si pubblica.
+    bool clean = true;
+    int published = 0, refused = 0;
+    for (int round = 0; round < 60; ++round) {
+        const std::wstring folder = Folder((L"corsa" + std::to_wstring(round)).c_str());
+        Write(folder + L"\\a.zip", "PK");
+        dz::Destination destination(folder + L"\\a.zip", dz::Limits{});
+        if (destination.Prepare() != Status::Ok) continue;
+        for (int i = 0; i < 30; ++i) AddFile(destination, L"f" + std::to_wstring(i), "x");
+        const std::wstring staging = Staging(folder);
+        std::atomic<bool> stop{false};
+        std::thread other([&] {
+            Sleep(round % 4);
+            for (int i = 0; !stop && i < 2000; ++i) Write(staging + L"\\estraneo" + std::to_wstring(i), "y");
+        });
+        std::wstring output;
+        const Status status = destination.Publish(output);
+        stop = true;
+        other.join();
+        if (status == Status::Ok) {
+            ++published;
+            clean = clean && GetFileAttributesW((output + L"\\estraneo0").c_str()) == INVALID_FILE_ATTRIBUTES;
+        } else {
+            ++refused;
+            clean = clean && status != Status::Ok &&
+                    GetFileAttributesW((folder + L"\\a").c_str()) == INVALID_FILE_ATTRIBUTES;
+        }
+    }
+    std::printf("OSSERVATO corsa: %d pubblicate, %d rifiutate\n", published, refused);
+    Check("pubblicazione-sotto-inserimenti-continui", clean && published + refused == 60);
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 4 && std::wstring(argv[1]) == L"--muori") {
+        HKEY root = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, argv[3], 0, KEY_ALL_ACCESS, &root) != ERROR_SUCCESS) return 2;
+        dz::assoc::Options options;
+        options.root = root;
+        options.beforeCommit = [] { TerminateProcess(GetCurrentProcess(), 77); };
+        if (std::wstring(argv[2]) == L"rimozione")
+            dz::assoc::Unregister(options);
+        else
+            dz::assoc::Register(L"C:\\x\\DeZippa.exe", options);
+        return 3;
+    }
     if (argc < 2) return 64;
     work = argv[1];
     Protocol();
     ForeignObject(L"estraneo", "staging-oggetto-estraneo", false);
     ForeignObject(L"estraneo-interno", "staging-oggetto-estraneo-interno", true);
+    LateChanges();
     MarkOfTheWeb();
     Names();
     DisplayNames();

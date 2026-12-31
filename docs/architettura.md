@@ -85,7 +85,7 @@ Nel worker il decompressore gira in un secondo thread e scrive in un tubo di 1 M
 
 ## Confinamento della scrittura
 
-- Cartella di appoggio nuova, accanto all'archivio; pubblicazione con rinomina relativa che non sostituisce mai.
+- Cartella di appoggio nuova, accanto all'archivio; pubblicazione con rinomina relativa che non sostituisce mai. Il contenuto si ricontrolla dopo la rinomina; se non corrisponde, si torna indietro.
 - Ogni componente è aperto rispetto all'handle del precedente, con `OBJ_DONT_REPARSE`, controllo che non sia un reparse point e senza condivisione in cancellazione. I file si creano con `FILE_CREATE`.
 - Percorsi con `..`, assoluti, UNC o con lettera di unità: si annulla l'intera estrazione.
 - Pulizia e rollback sono relativi agli handle ed eliminano solo gli oggetti registrati alla creazione.

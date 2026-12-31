@@ -1,5 +1,5 @@
 # AddressSanitizer sull'intera suite e libFuzzer sui componenti propri. Richiede build.ps1 gia' eseguito.
-param([int]$Seconds = 180, [switch]$SkipSuite, [switch]$SkipFuzz)
+param([int]$Seconds = 180, [switch]$SkipSuite, [switch]$SkipFuzz, [switch]$InstrumentDll)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 . "$PSScriptRoot\vsenv.ps1"
@@ -16,6 +16,10 @@ function Build([string]$name, [string]$option) {
 if (-not $SkipSuite) {
     Build 'asan' 'DZ_ASAN'
     Copy-Item "$root\build\bin\7z.dll" "$root\build\asan\bin"
+    if ($InstrumentDll) {  # anche il decoder sotto AddressSanitizer (build-7zip.ps1 -Variant asan)
+        if (-not (Test-Path "$root\build\7z-asan.dll")) { & "$PSScriptRoot\build-7zip.ps1" -Variant asan }
+        Copy-Item "$root\build\7z-asan.dll" "$root\build\asan\bin\7z.dll"
+    }
     $env:DZ_BIN = "$root\build\asan\bin"
     python -X utf8 "$root\tests\run_prototype_tests.py"
     $code = $LASTEXITCODE

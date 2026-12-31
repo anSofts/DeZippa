@@ -320,6 +320,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Entry(0, L"a.txt");
         Send(Msg::Data, big.data(), 1 << 20);
         Sleep(INFINITE);
+    } else if (mode == L"trickle") {
+        // Un byte alla volta, mai un messaggio completo: non deve bastare a restare in vita.
+        const std::uint32_t header[2] = {static_cast<std::uint32_t>(Msg::Data), 1000};
+        Entry(0, L"a.txt");
+        channel.Write(header, sizeof(header));
+        channel.Flush();
+        for (int i = 0; i < 100; ++i) {
+            Sleep(500);
+            if (!channel.Write("x", 1) || !channel.Flush()) return 4;
+        }
     } else if (mode == L"silent") {
         Sleep(INFINITE);
     } else if (mode == L"spin") {

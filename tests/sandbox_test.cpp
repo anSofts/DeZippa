@@ -1,10 +1,11 @@
 // Esegue un'estrazione con il worker indicato e stampa l'esito e le righe diagnostiche.
-// Uso: dz_sandbox_test WORKER ARCHIVIO JOURNAL [FILE_SEGRETO] [timeout_ms] [cpu_s]
+// Uso: dz_sandbox_test WORKER ARCHIVIO JOURNAL [FILE_SEGRETO] [timeout_ms] [cpu_s] [annulla_dopo_ms]
 #include <windows.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "destination.h"
@@ -45,6 +46,15 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 4)
         secret = CreateFileW(argv[4], GENERIC_READ, FILE_SHARE_READ, &inherit, OPEN_EXISTING, 0, nullptr);
 
+    std::thread canceller;
+    if (argc > 7) {
+        isolation.cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        canceller = std::thread([event = isolation.cancel, delay = _wtoi(argv[7])] {
+            Sleep(delay);
+            SetEvent(event);
+        });
+    }
+
     dz::Destination destination(archive, limits, journal);
     dz::Status status = destination.Prepare();
     dz::WorkerStats stats;
@@ -55,5 +65,6 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("launch-error %lu\n", stats.launchError);
     std::printf("status %d\n", static_cast<int>(status));
     if (secret != INVALID_HANDLE_VALUE) CloseHandle(secret);
+    if (canceller.joinable()) canceller.join();
     return 0;  // nessuna pubblicazione: il distruttore annulla
 }

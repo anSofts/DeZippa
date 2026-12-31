@@ -9,7 +9,7 @@ DeZippa.exe --register
 DeZippa.exe --unregister
 ```
 
-Utente corrente, senza amministratore. Nessuna finestra. Codice di uscita: 0 riuscito; 1 non riuscito (la registrazione ha ripristinato lo stato precedente); 2 non riuscito e ripristino incompleto. Un percorso di installazione che contiene `%` è rifiutato, perché la shell lo altererebbe. Se si sposta la cartella di DeZippa va ripetuta la registrazione. Senza `--register` la distribuzione portable non scrive nel registro (salvo il profilo AppContainer, vedi sotto).
+Utente corrente, senza amministratore. Nessuna finestra. Codice di uscita: 0 riuscito; 1 non riuscito, registro invariato. Un percorso di installazione che contiene `%` è rifiutato, perché la shell lo altererebbe. Se si sposta la cartella di DeZippa va ripetuta la registrazione. Senza `--register` la distribuzione portable non scrive nel registro (salvo il profilo AppContainer, vedi sotto).
 
 Dopo la registrazione: **Impostazioni > App > App predefinite > DeZippa** per assegnare le estensioni, oppure **Apri con > Scegli un'altra app** su un archivio.
 
@@ -31,7 +31,7 @@ Dopo la registrazione: **Impostazioni > App > App predefinite > DeZippa** per as
 
 Non si scrivono `UserChoice` né il valore predefinito delle estensioni. Se l'utente aveva scelto DeZippa, la sua scelta resta dov'è e Windows chiede di nuovo.
 
-**Ripristino.** Prima di scrivere si annota in `Software\anSofts\DeZippa\CreatedKeys` quali chiavi non esistevano. Se una scrittura fallisce, si rimettono i valori precedenti, si tolgono i nuovi e le chiavi appena create, rimaste vuote; Explorer è avvisato alla fine. Non è una transazione: un arresto del processo (o della macchina) a metà lascia scritture parziali, che una nuova `--register` o `--unregister` sistema. Registrazioni e rimozioni contemporanee sono serializzate da un mutex per utente e sessione.
+**Atomicità.** Registrazione e rimozione avvengono in una transazione del registro (Kernel Transaction Manager): o tutto o niente, anche se il processo è terminato a metà. Explorer è avvisato dopo la conferma. Se il registro non supporta le transazioni (accade nei processi con registro virtualizzato, per esempio dentro alcune applicazioni pacchettizzate) l'operazione fallisce senza scrivere. Microsoft sconsiglia TxF e ne prevede la possibile rimozione; la documentazione riguarda il file system, ma il meccanismo KTM è lo stesso e va riconsiderato se Windows lo ritira. Registrazioni e rimozioni contemporanee sono serializzate da un mutex per utente e sessione.
 
 **Rimozione.** Si cancellano solo i valori scritti da DeZippa; una chiave si elimina solo se è rimasta vuota ed è stata creata da DeZippa (o sta nel suo spazio di nomi). Mai cancellazioni ricorsive: ciò che altri hanno aggiunto resta. Registrazioni fatte con il ciclo 2 non hanno l'elenco: possono restare chiavi di estensione vuote. Se la cartella di DeZippa è stata spostata o cancellata, `--unregister` eseguito da una copia qualsiasi funziona ugualmente.
 
@@ -53,4 +53,4 @@ Si apre il primo volume (`.001`, `.part1.rar`, il `.zip` di una serie `.z01`). A
 
 ## Da verificare a mano
 
-Le prove automatiche aprono i file tramite la shell indicando il ProgID di DeZippa. **Non sono stati provati** il doppio clic reale in Explorer con DeZippa scelta come predefinita, l'aspetto delle icone in Explorer, la pagina delle app predefinite e la selezione multipla.
+`tests/explorer-manual.ps1` guida le prove in Esplora file (doppio clic, selezione multipla, «Apri con», rimozione). Le prove automatiche aprono i file tramite la shell indicando il ProgID di DeZippa. **Non sono stati provati** il doppio clic reale in Explorer con DeZippa scelta come predefinita, l'aspetto delle icone in Explorer, la pagina delle app predefinite e la selezione multipla.

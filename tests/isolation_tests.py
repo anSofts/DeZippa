@@ -134,7 +134,7 @@ def hostile(t):
         "data-before-entry", "end-before-entry", "nested-entry", "data-on-directory", "empty-data",
         "oversized-data", "oversized-entry", "unknown-type", "parent-type", "truncated-entry", "bad-kind",
         "double-expect", "done-while-open", "forged-status", "half-then-exit", "half-then-hang", "silent",
-        "flood-volumes", "forged-cancel", "forged-access", "forged-diskfull")}
+        "flood-volumes", "forged-cancel", "forged-access", "forged-diskfull", "trickle")}
     modes.update({"size-long": CORRUPT, "size-short": CORRUPT})
     modes.update({"escape": UNSAFE, "spin": LIMIT, "other-file": OK, "other-folder": OK})
     for mode, wanted in modes.items():
@@ -151,6 +151,19 @@ def hostile(t):
         ok = (status == wanted and names == sorted(["segreto.txt", f"{mode}.zip"]) and not list(journal.iterdir())
               and seconds < 30 and not any(x.startswith("PERMESSO") for x in lines))
         t.check("ostile-" + mode, ok, f"esito {status}, {seconds:.1f} s, file {names}")
+
+    # Annullamento di un worker che non risponde piu': subito, senza attendere il limite di silenzio.
+    folder = t.case("ostile-annullamento")
+    (folder / "half-then-hang.zip").write_bytes(b"PK\x03\x04")
+    journal = t.WORK / "journal" / "ostile-annullamento"
+    start = time.monotonic()
+    status, _, _ = sandbox(t, folder / "half-then-hang.zip", journal, extra=("-", "60000", "600", "800"))
+    seconds = time.monotonic() - start
+    time.sleep(0.5)
+    left = [p for p, _, name in snapshot(2, 0, Entry32, "Process32FirstW", "Process32NextW")
+            if name.lower() == "dz_probe_worker.exe"]
+    t.check("watchdog-annullamento", status == 1 and seconds < 10 and not left
+            and [p.name for p in folder.iterdir()] == ["half-then-hang.zip"], f"{status} {seconds:.1f}s {left}")
 
     folder = t.case("ostile-worker-assente")
     (folder / "a.zip").write_bytes(b"PK\x03\x04")
@@ -290,6 +303,48 @@ def decoder_and_permissions(t):
         shutil.rmtree(folder)
 
 
+def linked_volumes(t):
+    """Un volume successivo che e' un collegamento fisico a un altro file non viene letto."""
+    source = t.fixture("volumi-collegati")
+    (source / "d.bin").write_bytes(random.Random(9).randbytes(250_000))
+    t.tool([t.SEVENZZ, "a", "-v100k", "v.7z", "d.bin"], source)
+    volumes = sorted(source.glob("v.7z.*"))
+    for label, linked, wanted in (("volumi-ordinari", None, "ok"),
+                                  ("volume-collegato-fisicamente", volumes[1].name, "missing-volume")):
+        folder = t.case(label)
+        for volume in volumes:
+            if volume.name == linked:
+                private = t.fixture(label + "-altrove") / "privato.bin"
+                shutil.copy(volume, private)
+                os.link(private, folder / volume.name)
+            else:
+                shutil.copy(volume, folder / volume.name)
+        r = t.run(folder / volumes[0].name)
+        extracted = (folder / "d.bin").exists()
+        t.check(label, len(volumes) > 2 and r["status"] == wanted and extracted == (wanted == "ok")
+                and not t.leftovers(folder), r["status"])
+
+
+def cloud_files(t):
+    """Archivio e volumi solo online: segnaposto veri, riempiti da un fornitore di prova."""
+    source = t.fixture("cloud-originali")
+    data = random.Random(11).randbytes(250_000)
+    work = t.fixture("cloud-dati")
+    (work / "d.bin").write_bytes(data)
+    t.tool([t.SEVENZZ, "a", "-v100k", source / "v.7z", "d.bin"], work)
+    for label, first, originals in (("cloud-volumi", "v.7z.001", source),):
+        root = t.fixture(label)
+        p = subprocess.run([str(t.BIN / "dz_cloud_test.exe"), str(t.BIN / "dzproto.exe"), str(originals), str(root), first],
+                           capture_output=True, timeout=180)
+        output = p.stdout.decode("utf-8", "replace").strip()
+        if p.returncode == 3:
+            print(f"NON VERIFICATO  {label}: {output}")
+            continue
+        made = root / "d.bin"
+        t.check(label, p.returncode == 0 and made.exists() and made.read_bytes() == data,
+                output.splitlines()[-1] if output else f"exit {p.returncode}")
+
+
 def simultaneous_launches(t):
     """Avvii contemporanei del worker: la preparazione del profilo non deve disturbarsi."""
     folder = t.case("avvii-contemporanei")
@@ -309,6 +364,8 @@ def simultaneous_launches(t):
 
 
 def run(t):
+    linked_volumes(t)
+    cloud_files(t)
     simultaneous_launches(t)
     probe(t)
     hostile(t)

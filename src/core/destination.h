@@ -1,5 +1,7 @@
 // Unico componente che crea file. Estrae in una cartella di appoggio e poi pubblica.
 #pragma once
+#include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -28,6 +30,9 @@ public:
 
     const std::vector<std::wstring>& Warnings() const { return warnings_; }
 
+    // Solo prove: chiamata tra il controllo della cartella di appoggio e la rinomina.
+    std::function<void()> beforeRename;
+
 private:
     Status Check(std::uint64_t outputBytes) const;
     Status CheckFreeSpace(std::uint64_t needed) const;
@@ -35,6 +40,8 @@ private:
     void Own(void* handle);
     Status ReadOrigin(void* source);
     bool OnlyOwned(void* directory, int depth) const;
+    bool Unchanged(void* item) const;
+    void Remember(void* file);
     void CloseFile();
 
     std::wstring archive_, journalDir_, folder_, stagingName_;
@@ -42,6 +49,9 @@ private:
     Progress* progress_;
     Journal journal_;
     std::set<fs::Id> owned_;
+    // Dimensione e data dei file come li abbiamo lasciati.
+    struct Stamp { std::int64_t size, written; };
+    std::map<fs::Id, Stamp> stamps_;
     void* parent_ = nullptr;   // cartella dell'archivio
     void* staging_ = nullptr;  // cartella di appoggio
     void* file_ = nullptr;

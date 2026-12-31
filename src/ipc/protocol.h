@@ -28,6 +28,9 @@ public:
     virtual bool Read(void* data, std::size_t size) = 0;          // esattamente size byte
     virtual bool Write(const void* data, std::size_t size) = 0;   // puo' restare in un buffer
     virtual bool Flush() { return true; }
+    // Attesa di un messaggio intero: chi sorveglia misura questa, non le singole letture.
+    virtual void BeginMessage() {}
+    virtual void EndMessage() {}
 };
 
 // Buffer in entrambe le direzioni. blockedSince: istante d'inizio dell'operazione bloccante in corso
@@ -44,6 +47,14 @@ public:
     void WipeReceived() {
         SecureZeroMemory(incoming_.data(), begin_);
     }
+    void BeginMessage() override {
+        inMessage_ = true;
+        if (blockedSince_) *blockedSince_ = GetTickCount64();
+    }
+    void EndMessage() override {
+        inMessage_ = false;
+        if (blockedSince_) *blockedSince_ = 0;
+    }
     bool Read(void* data, std::size_t size) override;
     bool Write(const void* data, std::size_t size) override;
     bool Flush() override;
@@ -55,6 +66,7 @@ private:
     std::atomic<ULONGLONG>* blockedSince_;
     std::vector<char> incoming_, outgoing_;
     std::size_t begin_ = 0, end_ = 0;
+    bool inMessage_ = false;
 };
 
 bool Send(Channel& channel, Msg type, const void* data = nullptr, std::size_t size = 0);

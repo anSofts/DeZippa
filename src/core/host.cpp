@@ -59,6 +59,12 @@ public:
                 if (error) *error = GetLastError();
                 return false;
             }
+            // Un volume successivo con piu' nomi potrebbe essere un altro file dell'utente, messo li' apposta.
+            BY_HANDLE_FILE_INFORMATION links{};
+            if (!isMain && (!GetFileInformationByHandle(file.handle, &links) || links.nNumberOfLinks > 1)) {
+                CloseHandle(file.handle);
+                return false;
+            }
             found = open_.emplace(name, file).first;
             if (!isMain) sink_.AddInput(file.size);  // conta cio' che il padre ha davvero aperto
         }

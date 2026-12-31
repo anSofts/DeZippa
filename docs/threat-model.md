@@ -1,6 +1,6 @@
 # Threat model
 
-Aggiornato dopo il ciclo 2B; in precedenza dopo il ciclo 2 e in precedenza dopo il ciclo 1C (31/12/2026). Sostituisce il [documento 05](fase1/05-threat-model.md).
+Aggiornato dopo le correzioni alla review del ciclo 2B; in precedenza dopo il ciclo 2B, in precedenza dopo il ciclo 2 e in precedenza dopo il ciclo 1C (31/12/2026). Sostituisce il [documento 05](fase1/05-threat-model.md).
 
 **Non fidato:** contenuto e nome dell'archivio, voci, metadati, volumi; **il processo worker**; il registro dei residui viene comunque convalidato. **Fidati:** sistema operativo, utente, processo principale e binari installati.
 
@@ -18,11 +18,11 @@ Aggiornato dopo il ciclo 2B; in precedenza dopo il ciclo 2 e in precedenza dopo 
 | Pulizia che cancella dati altrui | solo oggetti il cui identificativo è stato registrato alla creazione | suite di recupero; fuzzing di destinazione e registro |
 | Residui dopo arresto forzato | registro per estrazione, recupero al successivo avvio | suite; non provata l'interruzione di corrente |
 | Bombe di decompressione | limiti di byte e voci, rapporto di espansione, memoria, CPU | suite con soglie abbassate |
-| Disco pieno | controllo preventivo, riserva libera, controllo periodico, rollback | simulato con la riserva; **disco realmente pieno non provato** |
+| Disco pieno | controllo preventivo, riserva libera, controllo periodico, rollback | simulato con la riserva; disco realmente pieno: `tests/admin-tests.ps1`, **non ancora eseguito** |
 | Perdita del Mark of the Web | copia su ogni file prima della pubblicazione; letto per intero (oltre 64 KiB si rifiuta); tra i volumi vince la zona meno fidata | suite, NTFS |
 | Contenuto più lungo o più corto del dichiarato | confronto per voce nel padre | prove in processo e worker ostile |
 | Archivio sostituito durante l'estrazione | un solo handle, senza condivisione in scrittura o cancellazione, per riconoscimento, dimensione, marchio e decoder | revisione del codice |
-| Oggetti estranei inseriti nella cartella di appoggio | prima di pubblicare, su NTFS e ReFS, ogni oggetto deve essere stato creato da questa estrazione | prove in processo; resta la finestra tra controllo e rinomina |
+| Oggetti estranei inseriti o file cambiati nella cartella di appoggio | su NTFS e ReFS ogni oggetto deve essere stato creato da questa estrazione, con dimensione e data invariate; controllo prima e **dopo** la rinomina, con ritorno indietro | prove in processo, 60 giri di inserimenti concorrenti; resta il rischio indicato sotto |
 
 ## Worker compromesso (difetto nel decoder)
 
@@ -36,7 +36,7 @@ Aggiornato dopo il ciclo 2B; in precedenza dopo il ciclo 2 e in precedenza dopo 
 | Ricevere handle del padre | elenco esplicito di ereditarietà | sonda: nessun handle su file segreto |
 | Ottenere altri file | il padre concede solo volumi della serie, in sola lettura | sonda; fuzzing del protocollo |
 | Messaggi IPC malformati | macchina a stati e limiti | 23 comportamenti ostili; fuzzing del lettore |
-| Bloccare il padre | timeout di inattività, limite CPU, annullamento | suite |
+| Bloccare il padre | il tempo di attesa si misura per messaggio intero, non per lettura; limite CPU, annullamento | suite; worker ostile `trickle` |
 | Falsificare l'esito | esiti del padre non accettati, annullamento compreso | ogni valore dell'enumerazione |
 
 ## Frontend e integrazione con la shell (ciclo 2)
@@ -66,12 +66,12 @@ Aggiornato dopo il ciclo 2B; in precedenza dopo il ciclo 2 e in precedenza dopo 
 - Un worker compromesso può **alterare il contenuto** estratto dall'archivio in corso, password compresa se gliel'ha chiesta. Il Mark of the Web resta applicato dal padre.
 - Un difetto del kernel o dei servizi raggiungibili da un AppContainer permetterebbe di uscire dall'isolamento.
 - `7z.dll` si carica dalla cartella dell'applicazione senza verifica di firma (sostituibilità LGPL): chi può scrivere in quella cartella controlla il decoder, che resta però isolato.
-- Un worker che invia un byte ogni tanto non fa scattare il timeout: serve l'annullamento.
+- Un worker compromesso che invia messaggi validi molto piccoli, uno ogni poco meno di 120 s, non fa scattare il timeout: serve l'annullamento. non fa scattare il timeout: serve l'annullamento.
 - Il profilo AppContainer e i due permessi di lettura restano dopo l'uso; la rimozione spetterà al disinstallatore.
-- Un programma dello stesso utente può inserire o cambiare file nella cartella di appoggio tra il controllo e la pubblicazione, o modificare il contenuto di un file già scritto.
-- Un volume successivo che sia un collegamento fisico a un altro file dell'utente, preparato nella stessa cartella, viene letto dal decoder.
+- Un programma dello stesso utente può ancora cambiare la cartella di appoggio **dopo** il controllo successivo alla rinomina, o modificare un file conservandone dimensione e data. o cambiare file nella cartella di appoggio tra il controllo e la pubblicazione, o modificare il contenuto di un file già scritto.
+- Un volume successivo con più di un nome (collegamento fisico) è rifiutato anche se legittimo; il volume principale può essere un collegamento fisico, perché lo ha scelto l'utente. a un altro file dell'utente, preparato nella stessa cartella, viene letto dal decoder.
 - Un arresto tra la creazione di un file e la sua registrazione lo lascia sul disco: viene conservato, mai cancellato per errore.
 - Se la cartella di appoggio è sostituita prima che il suo identificativo sia registrato, il recupero la rimuove solo se vuota.
-- FAT32 ed exFAT: niente Mark of the Web e niente recupero automatico.
+- FAT32 ed exFAT: niente Mark of the Web, niente recupero automatico e niente controllo della cartella di appoggio. e niente recupero automatico.
 - Il registro contiene il percorso della cartella dell'archivio (non nomi dei file né password) e viene cancellato a fine estrazione.
 - Un programma con i diritti dell'utente può manomettere file, registro e permessi: non è un attaccante da cui ci si possa difendere.

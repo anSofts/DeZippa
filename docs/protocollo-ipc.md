@@ -60,7 +60,7 @@ Chiesta solo se il decoder ne ha bisogno. Passa sulla pipe, mai su riga di coman
 ## Annullamento, timeout, fine
 
 - Annullamento (Ctrl+C nella CLI): un thread di sorveglianza termina il Job; `Destination` annulla.
-- Silenzio: se il padre resta bloccato su una pipe oltre 120 s, il worker è terminato.
+- Silenzio: se il padre resta bloccato oltre 120 s in attesa di un messaggio, il worker è terminato. Il tempo parte dall'inizio dell'attesa e copre il messaggio intero: un invio a un byte per volta non lo azzera. su una pipe oltre 120 s, il worker è terminato.
 - CPU: il Job termina il worker oltre 7.200 s di tempo utente.
 - Se non si riesce a sorvegliare il worker (evento o thread non creabili, attesa fallita) l'estrazione non parte, o il worker è terminato.
 - La preparazione del profilo AppContainer e dei permessi è serializzata tra processi: avvii contemporanei davano `accesso negato` sporadici.

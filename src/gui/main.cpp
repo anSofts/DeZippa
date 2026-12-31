@@ -364,7 +364,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--register") {
         wchar_t exe[32768];
         const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
-        // 0 riuscita, 1 fallita e ripristinata, 2 ripristino incompleto.
+        // 0 riuscita, 1 fallita: in quel caso il registro e' rimasto com'era.
         result = n && n < 32768 ? static_cast<int>(dz::assoc::Register(std::wstring(exe, n))) : 1;
         argc = 0;
     } else if (argc == 2 && std::wstring_view(argv[1]) == L"--unregister") {

@@ -233,6 +233,180 @@ def associations(t, small):
     t.check("gui-associazioni-rimosse", code == 0 and not changed, f"uscita={code} diversi={changed}")
 
 
+def app_copy(t, label, leave_out=()):
+    folder = t.fixture(label)
+    for name in ("DeZippa.exe", "DeZippaWorker.exe", "7z.dll"):
+        if name not in leave_out:
+            shutil.copy(t.BIN / name, folder / name)
+    for runtime in t.BIN.glob("clang_rt.*.dll"):
+        shutil.copy(runtime, folder / runtime.name)
+    return folder
+
+
+def resource_errors(t, small):
+    """Componenti mancanti e risorse negate: un messaggio comprensibile, mai un blocco o file parziali."""
+    for label, leave_out, code, fragment in (("senza-worker", ("DeZippaWorker.exe",), 13, "secure extraction"),
+                                             ("senza-7z", ("7z.dll",), 15, "load 7z.dll")):
+        app = app_copy(t, "gui-app-" + label, leave_out)
+        folder, archive = prepare(t, label, small)
+        expect_error(t, label, archive, code, fragment, exe=app / "DeZippa.exe")
+
+    # Il sistema rifiuta di creare il processo del worker: un Job che ammette un solo processo.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
+                    ("c", ctypes.c_size_t), ("d", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("e", ctypes.c_size_t), ("f", wintypes.DWORD), ("g", wintypes.DWORD)]
+
+    limits = Basic(LimitFlags=0x8, ActiveProcessLimit=1)  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+    job = wintypes.HANDLE(kernel32.CreateJobObjectW(None, None))
+    kernel32.SetInformationJobObject(job, 2, ctypes.byref(limits), ctypes.sizeof(limits))
+    folder, archive = prepare(t, "processo-negato", small)
+    process = subprocess.Popen([str(t.BIN / "DeZippa.exe"), str(archive)], creationflags=0x4,  # sospeso
+                               env=dict(os.environ, LOCALAPPDATA=str(t.WORK / "appdata")))
+    assigned = kernel32.AssignProcessToJobObject(job, wintypes.HANDLE(int(process._handle)))
+    ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(int(process._handle)))
+    box, end = None, time.monotonic() + 30
+    while not box and process.poll() is None and time.monotonic() < end:
+        box = next((w for w in windows(process.pid) if kind(w) == "message"), None)
+        time.sleep(0.02)
+    shown = text(box, MESSAGE) if box else ""
+    if box:
+        user32.PostMessageW(box, WM_CLOSE, 0, 0)
+    try:
+        code = process.wait(30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        code = "bloccato"
+    kernel32.CloseHandle(job)
+    t.check("gui-errore-processo-negato", bool(assigned) and code == 13 and "secure extraction" in shown
+            and others(folder, archive.name) == [], f"uscita={code} {shown!r}")
+
+
+class Variant(ctypes.Structure):
+    _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort), ("r3", ctypes.c_ushort),
+                ("value", ctypes.c_longlong), ("extra", ctypes.c_longlong)]
+
+
+def accessibility(hwnd):
+    """Cio' che vede una tecnologia assistiva (MSAA): (ruolo, nome, raggiungibile, protetto) per controllo."""
+    oleacc = ctypes.windll.oleacc
+    ctypes.windll.ole32.CoInitialize(None)
+    iid = (ctypes.c_byte * 16).from_buffer_copy(
+        bytes.fromhex("e03687613d3ccf11810c00aa00389b71"))  # IID_IAccessible
+    oleaut = ctypes.windll.oleaut32
+    seen = []
+
+    def visit(child, _):
+        if user32.GetParent(child) != hwnd or not user32.IsWindowVisible(child):
+            return True
+        pointer = ctypes.c_void_p()
+        if oleacc.AccessibleObjectFromWindow(wintypes.HWND(child), 0xFFFFFFFC, iid, ctypes.byref(pointer)) < 0:
+            return True
+        table = ctypes.cast(ctypes.cast(pointer, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+
+        def method(index, output):
+            call = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, Variant, ctypes.POINTER(output))(table[index])
+            result = output()
+            return result if call(pointer, Variant(vt=3), ctypes.byref(result)) == 0 else None
+
+        name = method(10, ctypes.c_void_p)
+        label = ctypes.wstring_at(name.value) if name and name.value else ""
+        if name and name.value:
+            oleaut.SysFreeString(name)
+        role, state = method(13, Variant), method(14, Variant)
+        flags = state.value & 0xFFFFFFFF if state else 0
+        seen.append((role.value & 0xFFFF if role else 0, label, bool(flags & 0x100000), bool(flags & 0x20000000)))
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(pointer)
+        return True
+
+    user32.EnumChildWindows(hwnd, ENUM(visit), 0)
+    return seen
+
+
+def layout_problems(hwnd):
+    """Controlli fuori dalla finestra, sovrapposti, o con un testo che non ci sta: vale al DPI in uso."""
+    gdi32 = ctypes.windll.gdi32
+    user32.GetDC.restype = wintypes.HDC
+    client = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(client))
+    boxes, problems = [], []
+
+    def visit(child, _):
+        if user32.GetParent(child) != hwnd or not user32.IsWindowVisible(child):
+            return True
+        r = wintypes.RECT()
+        user32.GetWindowRect(child, ctypes.byref(r))
+        points = (wintypes.POINT * 2)((r.left, r.top), (r.right, r.bottom))
+        user32.MapWindowPoints(None, hwnd, points, 2)
+        box = (points[0].x, points[0].y, points[1].x, points[1].y)
+        ident = user32.GetDlgCtrlID(child)
+        if box[0] < 0 or box[1] < 0 or box[2] > client.right or box[3] > client.bottom:
+            problems.append(f"{ident} fuori dalla finestra")
+        boxes.append((ident, box))
+        content = ctypes.create_unicode_buffer(1024)
+        user32.SendMessageW(child, WM_GETTEXT, 1024, content)
+        name = ctypes.create_unicode_buffer(32)
+        user32.GetClassNameW(child, name, 32)
+        style = user32.GetWindowLongW(child, -16)
+        if content.value and name.value in ("Static", "Button") and not style & 0x4000:  # SS_ENDELLIPSIS
+            dc = wintypes.HDC(user32.GetDC(child))
+            font = user32.SendMessageW(child, 0x31, 0, 0)  # WM_GETFONT
+            old = gdi32.SelectObject(dc, wintypes.HANDLE(font))
+            needed = wintypes.RECT(0, 0, box[2] - box[0], 0)
+            user32.DrawTextW(dc, content.value, -1, ctypes.byref(needed), 0x400 | 0x10 | 0x800)  # CALCRECT|WORDBREAK
+            gdi32.SelectObject(dc, wintypes.HANDLE(old))
+            user32.ReleaseDC(child, dc)
+            if needed.bottom > box[3] - box[1] or needed.right > box[2] - box[0]:
+                problems.append(f"{ident} testo tagliato: {content.value!r}")
+        return True
+
+    user32.EnumChildWindows(hwnd, ENUM(visit), 0)
+    for i, (a, x) in enumerate(boxes):
+        for b, y in boxes[i + 1:]:
+            if x[0] < y[2] and y[0] < x[2] and x[1] < y[3] and y[1] < x[3]:
+                problems.append(f"{a} sovrapposto a {b}")
+    return problems
+
+
+def dialogs(t, big):
+    """Disposizione e nomi per le tecnologie assistive, al fattore di scala attuale dello schermo."""
+    scale = round(user32.GetDpiForSystem() * 100 / 96)
+    secret = t.fixture("gui-finestre")
+    (secret / "nascosto.txt").write_text("contenuto")
+    t.tool([t.SEVENZZ, "a", "-mhe=on", "-p" + PASSWORD, "s.7z", "nascosto.txt"], secret)
+    folder, archive = prepare(t, "disposizione-password", secret / "s.7z")
+    app = App(t, archive)
+    dialog = app.wait("password")
+    problems, seen = ["finestra non comparsa"], []
+    if dialog:
+        problems, seen = layout_problems(dialog), accessibility(dialog)
+        user32.PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0)
+    app.finish()
+    t.check("gui-disposizione-password", not problems, f"scala {scale}% {problems}")
+    button, edit, progress = 43, 42, 48
+    edits = [row for row in seen if row[0] == edit]
+    buttons = {row[1] for row in seen if row[0] == button and row[2]}
+    t.check("gui-accessibilita-password", len(edits) == 1 and "password" in edits[0][1].lower()
+            and edits[0][2] and edits[0][3] and {"OK", "Cancel"} <= buttons, str(seen))
+
+    folder, archive = prepare(t, "disposizione-avanzamento", big)
+    app = App(t, archive)
+    window = app.wait("progress")
+    problems, seen = ["finestra non comparsa"], []
+    if window:
+        problems, seen = layout_problems(window), accessibility(window)
+        user32.PostMessageW(window, WM_COMMAND, IDCANCEL, 0)
+    app.finish()
+    t.check("gui-disposizione-avanzamento", not problems, f"scala {scale}% {problems}")
+    names = [row[1] for row in seen]
+    t.check("gui-accessibilita-avanzamento", archive.name in names and "Extracting…" in names
+            and any(row[0] == 43 and row[1] == "Cancel" for row in seen)
+            and any(row[0] == 48 for row in seen), str(seen))
+
+
 def keyboard_and_interruption(t, small, big):
     VK_RETURN, VK_ESCAPE, WM_KEYDOWN = 0x0D, 0x1B, 0x100
     folder, archive = prepare(t, "tasto-esc", big)
@@ -452,6 +626,8 @@ def run(t):
     t.check("gui-piu-argomenti", result == 0 and (folder / "f0.txt").exists() and (folder / "f1.txt").exists(),
             f"uscita={result}")
 
+    resource_errors(t, small)
+    dialogs(t, big)
     associations(t, small)
     keyboard_and_interruption(t, small, big)
 

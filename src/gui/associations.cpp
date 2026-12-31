@@ -1,5 +1,6 @@
 #include "associations.h"
 
+#include <ktmw32.h>
 #include <shlobj.h>
 
 #include <algorithm>
@@ -29,16 +30,14 @@ const std::wstring kProduct = L"Software\\anSofts\\DeZippa";
 const std::wstring kCapabilities = kProduct + L"\\Capabilities";
 const std::wstring kRegistered = L"Software\\RegisteredApplications";
 constexpr wchar_t kCreated[] = L"CreatedKeys";  // chiavi che non esistevano prima di noi
+const std::wstring kTheme = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 
 struct Value {
     std::wstring key, name, data;
 };
 
-std::vector<Value> Values(const std::wstring& exe) {
+std::vector<Value> Values(const std::wstring& exe, bool light) {
     const std::wstring command = L"\"" + exe + L"\" \"%1\"";
-    DWORD light = 1, size = sizeof(light);
-    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                 L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
     // Icona normale (101) o con bordo chiaro (102) secondo il tema di adesso.
     const std::wstring icon = L"\"" + exe + L"\",-" + (light ? L"101" : L"102");
 
@@ -61,7 +60,7 @@ std::vector<Value> Values(const std::wstring& exe) {
         out.push_back({kApplication + L"\\SupportedTypes", type.extension, L""});
         out.push_back({kCapabilities + L"\\FileAssociations", type.extension, progId});
     }
-    out.push_back({kRegistered, L"DeZippa", kCapabilities});  // per ultima: ci annuncia a cose fatte
+    out.push_back({kRegistered, L"DeZippa", kCapabilities});
     return out;
 }
 
@@ -84,54 +83,85 @@ private:
     bool held_ = false;
 };
 
-bool Exists(HKEY root, const std::wstring& key) {
+struct Key {
     HKEY handle = nullptr;
-    const LSTATUS status = RegOpenKeyExW(root, key.c_str(), 0, KEY_QUERY_VALUE, &handle);
-    if (status == ERROR_SUCCESS) RegCloseKey(handle);
-    return status != ERROR_FILE_NOT_FOUND;
-}
-
-struct Previous {
-    bool present = false;
-    DWORD type = 0;
-    std::vector<BYTE> data;
+    Key() = default;
+    Key(const Key&) = delete;
+    Key& operator=(const Key&) = delete;
+    ~Key() { if (handle) RegCloseKey(handle); }
 };
 
-bool Read(HKEY root, const Value& value, Previous& previous) {
-    DWORD size = 0;
-    LSTATUS status = RegGetValueW(root, value.key.c_str(), value.name.c_str(), RRF_RT_ANY | RRF_NOEXPAND,
-                                  &previous.type, nullptr, &size);
-    if (status == ERROR_FILE_NOT_FOUND) return true;
-    if (status != ERROR_SUCCESS) return false;
-    previous.data.resize(size);
-    status = RegGetValueW(root, value.key.c_str(), value.name.c_str(), RRF_RT_ANY | RRF_NOEXPAND, &previous.type,
-                          previous.data.data(), &size);
-    previous.data.resize(size);
-    previous.present = status == ERROR_SUCCESS;
-    return previous.present;
-}
+// Tutte le scritture stanno in una transazione del registro: o si vedono tutte insieme alla conferma,
+// o nessuna. Se il processo muore prima, ci pensa Windows ad annullare.
+class Transaction {
+public:
+    explicit Transaction(HKEY root)
+        : root_(root), handle_(CreateTransaction(nullptr, nullptr, 0, 0, 0, 0, nullptr)) {}
+    ~Transaction() {
+        if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);  // non confermata: annullata
+    }
+    bool Valid() const { return handle_ != INVALID_HANDLE_VALUE; }
+    bool Commit() { return CommitTransaction(handle_) != 0; }
 
-bool Set(HKEY root, const std::wstring& key, const std::wstring& name, DWORD type, const void* data, std::size_t size) {
-    return RegSetKeyValueW(root, key.c_str(), name.c_str(), type, data, static_cast<DWORD>(size)) == ERROR_SUCCESS;
-}
+    LSTATUS Open(const std::wstring& path, REGSAM access, Key& key) const {
+        return RegOpenKeyTransactedW(root_, path.c_str(), 0, access, &key.handle, handle_, nullptr);
+    }
+    bool Create(const std::wstring& path, Key& key) const {
+        return RegCreateKeyTransactedW(root_, path.c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &key.handle,
+                                       nullptr, handle_, nullptr) == ERROR_SUCCESS;
+    }
+    bool Exists(const std::wstring& path) const {
+        Key key;
+        return Open(path, KEY_QUERY_VALUE, key) != ERROR_FILE_NOT_FOUND;
+    }
+    bool Set(const std::wstring& path, const std::wstring& name, DWORD type, const std::wstring& data,
+             std::size_t characters) const {
+        Key key;
+        return Create(path, key) &&
+               RegSetValueExW(key.handle, name.c_str(), 0, type, reinterpret_cast<const BYTE*>(data.c_str()),
+                              static_cast<DWORD>(characters * sizeof(wchar_t))) == ERROR_SUCCESS;
+    }
+    bool DeleteValue(const std::wstring& path, const std::wstring& name) const {
+        Key key;
+        LSTATUS status = Open(path, KEY_SET_VALUE, key);
+        if (status == ERROR_SUCCESS) status = RegDeleteValueW(key.handle, name.c_str());
+        return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND;
+    }
+    // Elimina la chiave solo se non contiene piu' nulla: puo' contenere cose di altri.
+    bool DeleteIfEmpty(const std::wstring& path) const {
+        DWORD subkeys = 0, values = 0;
+        {
+            Key key;
+            const LSTATUS status = Open(path, KEY_READ, key);
+            if (status != ERROR_SUCCESS) return status == ERROR_FILE_NOT_FOUND;
+            if (RegQueryInfoKeyW(key.handle, nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr, &values, nullptr,
+                                 nullptr, nullptr, nullptr) != ERROR_SUCCESS)
+                return false;
+        }
+        return subkeys || values ||
+               RegDeleteKeyTransactedW(root_, path.c_str(), 0, 0, handle_, nullptr) == ERROR_SUCCESS;
+    }
+    // Chiavi annotate come create da noi.
+    std::set<std::wstring> Created() const {
+        std::set<std::wstring> keys;
+        Key key;
+        DWORD size = 0, type = 0;
+        if (Open(kProduct, KEY_QUERY_VALUE, key) != ERROR_SUCCESS ||
+            RegQueryValueExW(key.handle, kCreated, nullptr, &type, nullptr, &size) != ERROR_SUCCESS ||
+            type != REG_MULTI_SZ)
+            return keys;
+        std::vector<wchar_t> text(size / sizeof(wchar_t) + 2, L'\0');
+        if (RegQueryValueExW(key.handle, kCreated, nullptr, nullptr, reinterpret_cast<BYTE*>(text.data()), &size) !=
+            ERROR_SUCCESS)
+            return keys;
+        for (const wchar_t* at = text.data(); *at; at += wcslen(at) + 1) keys.insert(at);
+        return keys;
+    }
 
-bool DeleteValue(HKEY root, const std::wstring& key, const std::wstring& name) {
-    const LSTATUS status = RegDeleteKeyValueW(root, key.c_str(), name.c_str());
-    return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND;
-}
-
-// Elimina la chiave solo se non contiene piu' nulla: puo' contenere cose di altri.
-bool DeleteIfEmpty(HKEY root, const std::wstring& key) {
-    HKEY handle = nullptr;
-    LSTATUS status = RegOpenKeyExW(root, key.c_str(), 0, KEY_READ, &handle);
-    if (status != ERROR_SUCCESS) return status == ERROR_FILE_NOT_FOUND;
-    DWORD subkeys = 0, values = 0;
-    status = RegQueryInfoKeyW(handle, nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr, &values, nullptr, nullptr,
-                              nullptr, nullptr);
-    RegCloseKey(handle);
-    if (status != ERROR_SUCCESS) return false;
-    return subkeys || values || RegDeleteKeyW(root, key.c_str()) == ERROR_SUCCESS;
-}
+private:
+    HKEY root_;
+    HANDLE handle_;
+};
 
 std::vector<std::wstring> Deepest(const std::set<std::wstring>& keys) {
     std::vector<std::wstring> out(keys.begin(), keys.end());
@@ -139,31 +169,11 @@ std::vector<std::wstring> Deepest(const std::set<std::wstring>& keys) {
     return out;
 }
 
-std::set<std::wstring> ReadCreated(HKEY root) {
-    std::set<std::wstring> keys;
-    DWORD size = 0;
-    if (RegGetValueW(root, kProduct.c_str(), kCreated, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS)
-        return keys;
-    std::vector<wchar_t> text(size / sizeof(wchar_t) + 2, L'\0');
-    if (RegGetValueW(root, kProduct.c_str(), kCreated, RRF_RT_REG_MULTI_SZ, nullptr, text.data(), &size) !=
-        ERROR_SUCCESS)
-        return keys;
-    for (const wchar_t* at = text.data(); *at; at += wcslen(at) + 1) keys.insert(at);
-    return keys;
-}
-
-bool WriteCreated(HKEY root, const std::set<std::wstring>& keys) {
-    std::wstring text;
-    for (const auto& key : keys) text += key + L'\0';
-    text += L'\0';
-    return Set(root, kProduct, kCreated, REG_MULTI_SZ, text.data(), text.size() * sizeof(wchar_t));
-}
-
 void Notify() { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr); }
 
 }  // namespace
 
-int Steps() { return static_cast<int>(Values(L"x").size()); }
+int Steps() { return static_cast<int>(Values(L"x", true).size()); }
 
 Result Register(const std::wstring& exe, const Options& options) {
     // La shell sostituisce i segnaposto in tutto il comando: un '%' nel percorso lo altererebbe.
@@ -171,64 +181,50 @@ Result Register(const std::wstring& exe, const Options& options) {
     const Lock lock;
     if (!lock.Held()) return Result::Failed;
 
-    const std::vector<Value> values = Values(exe);
-    std::set<std::wstring> fresh;  // chiavi che nasceranno ora
-    auto note = [&](std::wstring key) {
-        for (;;) {
-            if (!Exists(options.root, key)) fresh.insert(key);
+    DWORD light = 1, size = sizeof(light);
+    RegGetValueW(options.root, kTheme.c_str(), L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
+    const std::vector<Value> values = Values(exe, light != 0);
+
+    Transaction transaction(options.root);
+    if (!transaction.Valid()) return Result::Failed;
+    std::set<std::wstring> created = transaction.Created();
+    for (const Value& value : values) {
+        for (std::wstring key = value.key;;) {
+            if (!transaction.Exists(key)) created.insert(key);
             const auto slash = key.find_last_of(L'\\');
-            if (slash == std::wstring::npos) return;
+            if (slash == std::wstring::npos) break;
             key.resize(slash);
         }
-    };
-    for (const Value& value : values) note(value.key);
+    }
+    std::wstring list;
+    for (const auto& key : created) list += key + L'\0';
+    list += L'\0';
+    if (!transaction.Set(kProduct, kCreated, REG_MULTI_SZ, list, list.size())) return Result::Failed;
 
-    Previous list;
-    if (!Read(options.root, {kProduct, kCreated, L""}, list)) return Result::Failed;
-    std::set<std::wstring> created = ReadCreated(options.root);
-    created.insert(fresh.begin(), fresh.end());
-
-    std::vector<std::pair<const Value*, Previous>> done;
-    bool ok = WriteCreated(options.root, created);  // prima delle chiavi: si sa sempre cosa togliere
-    for (std::size_t i = 0; ok && i < values.size(); ++i) {
+    for (std::size_t i = 0; i < values.size(); ++i) {
         const Value& value = values[i];
-        Previous previous;
-        ok = static_cast<int>(i) != options.failAt && Read(options.root, value, previous) &&
-             Set(options.root, value.key, value.name, REG_SZ, value.data.c_str(),
-                 (value.data.size() + 1) * sizeof(wchar_t));
-        if (ok) done.emplace_back(&value, std::move(previous));
+        if (static_cast<int>(i) == options.failAt ||
+            !transaction.Set(value.key, value.name, REG_SZ, value.data, value.data.size() + 1))
+            return Result::Failed;
     }
-    if (ok) {
-        Notify();
-        return Result::Ok;
-    }
-
-    bool restored = !options.failRestore;
-    for (auto it = done.rbegin(); restored && it != done.rend(); ++it) {
-        const auto& [value, previous] = *it;
-        restored = previous.present ? Set(options.root, value->key, value->name, previous.type, previous.data.data(),
-                                          previous.data.size())
-                                    : DeleteValue(options.root, value->key, value->name);
-    }
-    if (restored) {
-        restored = list.present ? Set(options.root, kProduct, kCreated, list.type, list.data.data(), list.data.size())
-                                : DeleteValue(options.root, kProduct, kCreated);
-        for (const auto& key : Deepest(fresh)) restored = DeleteIfEmpty(options.root, key) && restored;
-    }
+    if (options.beforeCommit) options.beforeCommit();
+    if (!transaction.Commit()) return Result::Failed;
     Notify();
-    return restored ? Result::Failed : Result::Incomplete;
+    return Result::Ok;
 }
 
 Result Unregister(const Options& options) {
     const Lock lock;
     if (!lock.Held()) return Result::Failed;
 
-    const std::vector<Value> values = Values(L"");
-    const std::set<std::wstring> created = ReadCreated(options.root);
-    std::set<std::wstring> empty = created;  // da togliere se non resta nulla
-    bool ok = true;
-    for (const Value& value : values) {
-        ok = DeleteValue(options.root, value.key, value.name) && ok;
+    Transaction transaction(options.root);
+    if (!transaction.Valid()) return Result::Failed;
+    std::set<std::wstring> empty = transaction.Created();  // da togliere se non resta nulla
+    const std::vector<Value> values = Values(L"", true);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const Value& value = values[i];
+        if (static_cast<int>(i) == options.failAt || !transaction.DeleteValue(value.key, value.name))
+            return Result::Failed;
         // Le chiavi nel nostro spazio dei nomi si tolgono anche senza elenco (registrazioni precedenti).
         for (std::wstring key = value.key;
              key.rfind(kApplication, 0) == 0 || key.rfind(kProduct, 0) == 0 ||
@@ -236,10 +232,13 @@ Result Unregister(const Options& options) {
              key.resize(key.find_last_of(L'\\')))
             empty.insert(key);
     }
-    ok = DeleteValue(options.root, kProduct, kCreated) && ok;
-    for (const auto& key : Deepest(empty)) ok = DeleteIfEmpty(options.root, key) && ok;
+    if (!transaction.DeleteValue(kProduct, kCreated)) return Result::Failed;
+    for (const auto& key : Deepest(empty))
+        if (!transaction.DeleteIfEmpty(key)) return Result::Failed;
+    if (options.beforeCommit) options.beforeCommit();
+    if (!transaction.Commit()) return Result::Failed;
     Notify();
-    return ok ? Result::Ok : Result::Failed;
+    return Result::Ok;
 }
 
 }  // namespace dz::assoc

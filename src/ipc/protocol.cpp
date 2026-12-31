@@ -5,9 +5,9 @@
 namespace dz::ipc {
 
 bool PipeChannel::ReadSome(void* data, std::size_t size, DWORD& got) {
-    if (blockedSince_) *blockedSince_ = GetTickCount64();
+    if (blockedSince_ && !inMessage_) *blockedSince_ = GetTickCount64();
     const BOOL ok = ReadFile(in_, data, static_cast<DWORD>(size), &got, nullptr);
-    if (blockedSince_) *blockedSince_ = 0;
+    if (blockedSince_ && !inMessage_) *blockedSince_ = 0;
     return ok && got != 0;
 }
 
@@ -69,6 +69,11 @@ bool Send(Channel& channel, Msg type, const void* data, std::size_t size) {
 }
 
 bool Receive(Channel& channel, Msg& type, std::vector<char>& data) {
+    struct Waiting {
+        Channel& channel;
+        explicit Waiting(Channel& c) : channel(c) { channel.BeginMessage(); }
+        ~Waiting() { channel.EndMessage(); }
+    } waiting(channel);
     std::uint32_t header[2];
     if (!channel.Read(header, sizeof(header))) return false;
     type = static_cast<Msg>(header[0]);
