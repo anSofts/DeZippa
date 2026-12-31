@@ -1,5 +1,7 @@
 # Ciclo 1 — prototipi e validazione dell'architettura
 
+> Storico. Lo stato aggiornato è nel [ciclo 1B](../ciclo1b/README.md).
+
 31/12/2026. Windows 11 Pro 10.0.26300 x64, NTFS, MSVC 14.52, 7-Zip 26.07.
 
 **Esito proposto: l'architettura A + DAL regge. Il prototipo non è un prodotto:** c'è solo una CLI di prova.

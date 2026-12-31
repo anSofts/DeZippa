@@ -25,8 +25,12 @@ private:
     std::array<Decoder*, static_cast<std::size_t>(Format::Zstd) + 1> decoders_{};
 };
 
+// Limiti predefiniti adattati alla macchina (memoria: al piu' meta' della RAM).
+Limits DefaultLimits();
+Format DetectBytes(const unsigned char* head, std::size_t size);
 Format Detect(const std::wstring& path);
+// journalDir vuota = nessun registro dei residui.
 Outcome Extract(const std::wstring& archivePath, const DecoderSet& decoders, PasswordProvider* passwords,
-                const Limits& limits = {});
+                const Limits& limits, const std::wstring& journalDir = {});
 
 }  // namespace dz

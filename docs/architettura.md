@@ -28,7 +28,7 @@ Il decompressore gira in un secondo thread e scrive in un tubo di 1 MiB; il gest
 
 **`Destination` limita dove si scrive; non è una sandbox.** Il DAL separa il codice, non i privilegi: oggi `7z.dll` gira nello stesso processo, con i diritti dell'utente. Un difetto di memoria nel decoder permetterebbe di fare tutto ciò che l'utente può fare, senza passare da `EntrySink`.
 
-Evoluzione prevista (non nel ciclo 1):
+Requisito per la prima release stabile ([decisione 0002](decisioni/0002-isolamento-dei-decoder.md), [proposta 1C](ciclo1c/PROPOSTA.md)):
 
 1. un processo *worker* con token ristretto o AppContainer, e Job Object per la memoria;
 2. riceve gli handle dell'archivio e dei volumi in sola lettura, senza accesso alla rete né scrittura;
@@ -41,14 +41,13 @@ Il confine è già il `EntrySink`; restano da progettare il protocollo, la richi
 - Cartella di appoggio nuova, accanto all'archivio; pubblicazione con rinomina relativa che non sostituisce mai.
 - Ogni componente è aperto rispetto all'handle del precedente, con `OBJ_DONT_REPARSE`, controllo che non sia un reparse point e senza condivisione in cancellazione. I file si creano con `FILE_CREATE`.
 - Percorsi con `..`, assoluti, UNC o con lettera di unità: si annulla l'intera estrazione.
-- Limite noto: la pulizia usa percorsi, non handle; non attraversa i reparse point ma non è ancora resistente a una sostituzione contemporanea delle cartelle.
+- Pulizia e rollback sono relativi agli handle ed eliminano solo gli oggetti registrati alla creazione.
 
 ## Limiti di risorse
 
-Byte e voci totali nel core; memoria dei decoder tramite la richiesta di 7-Zip e, come tetto effettivo, un Job Object sul processo (`--max-memory`). Da definire i valori predefiniti del prodotto e un controllo sul rapporto di espansione, **non ancora implementato**.
+Byte, voci, rapporto di espansione e spazio libero sono controllati nel core, indipendentemente tra loro. La memoria è limitata dalla richiesta di 7-Zip (RAR), dal dizionario dichiarato (XZ) e, come tetto effettivo, da un Job Object sul processo, necessario per il 7z. Valori predefiniti nel [ciclo 1B](ciclo1b/README.md).
 
 ## Mark of the Web
-
 | Situazione | Comportamento |
 |---|---|
 | Archivio senza `Zone.Identifier` | nessun marchio |
@@ -61,6 +60,4 @@ Legge al massimo 4 KiB di `Zone.Identifier`. L'interfaccia grafica dovrà mostra
 
 ## Residui dopo un arresto forzato
 
-Errori e annullamenti ripuliscono. Se il processo viene terminato, **resta** una cartella `.dezippa-*` (osservato nelle prove) e nessun risultato parziale viene pubblicato.
-
-Proposta, **non implementata**: registro in `%LOCALAPPDATA%\Dezippa` con percorso, volume e identificativo della cartella, più un file di blocco; al successivo avvio si elimina solo ciò che è registrato, non in uso e con identificativo coincidente.
+Ogni estrazione tiene un registro in `%LOCALAPPDATA%\Dezippa\journal`: cartella dell'archivio, nome della cartella di appoggio e identificativi di ciò che viene creato, bloccato finché il processo vive. All'avvio successivo si elimina solo ciò che coincide per identificativo; il resto resta dov'è. Solo NTFS e ReFS.

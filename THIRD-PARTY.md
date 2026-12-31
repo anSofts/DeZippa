@@ -8,7 +8,9 @@
 | Header di interfaccia 7-Zip | stesso commit | compilati nell'eseguibile, solo dall'adapter | LGPL-2.1+ (nessuna intestazione propria, vale `License.txt`) |
 | CRT MSVC e Windows SDK | MSVC 14.52.37025, SDK 10.0.26100.0 | collegamento statico, API di sistema | condizioni Microsoft |
 
-Strumenti di sviluppo non distribuiti: `7zz.exe` (stessi sorgenti) e WinRAR (`Rar.exe`, installato dallo sviluppatore) per creare gli archivi di prova; Python 3.14; CMake e Ninja di Visual Studio. GoogleTest, autorizzato, **non è stato scaricato né usato**.
+Corpus di prova scaricato su richiesta e **non distribuito**: file di libarchive (BSD-2-Clause), Go (BSD-3-Clause) e Apache Commons Compress (Apache-2.0), con provenienza e SHA-256 in `tests/corpus.json`.
+
+Strumenti di sviluppo non distribuiti (compreso il runtime di AddressSanitizer e libFuzzer di MSVC, solo per le verifiche): `7zz.exe` (stessi sorgenti) e WinRAR (`Rar.exe`, installato dallo sviluppatore) per creare gli archivi di prova; Python 3.14; CMake e Ninja di Visual Studio. GoogleTest, autorizzato, **non è stato scaricato né usato**.
 
 ## File sorgenti e hash
 
@@ -28,7 +30,7 @@ Strumenti di sviluppo non distribuiti: `7zz.exe` (stessi sorgenti) e WinRAR (`Ra
 
 1. Avviso ben visibile dell'uso di 7-Zip e testi di licenza nel pacchetto.
 2. Sorgente corrispondente della `7z.dll` (archivio del commit esatto e script di build) pubblicato **nello stesso luogo** dei binari, non solo un link al progetto originale.
-3. DLL sostituibile: DeZippa la carica dalla propria cartella senza verificarne hash o firma; un utente può ricompilarla e sostituirla.
+3. DLL sostituibile: DeZippa la carica dalla propria cartella senza verificarne hash o firma; un utente può ricompilarla e sostituirla. Verificato nel ciclo 1B con `scripts/verify-dll-replacement.ps1`: `dzproto.exe` invariato e DLL modificata. L'isolamento del ciclo 1C dovrà conservare questa possibilità.
 4. Nessuna condizione che vieti la modifica per uso proprio o il reverse engineering per il debug.
 
 Non è una consulenza legale. Il pacchetto prodotto andrà ricontrollato contro questa distinta prima della pubblicazione.

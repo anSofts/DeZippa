@@ -15,8 +15,12 @@ import time
 import zipfile
 from pathlib import Path
 
+import corpus_tests
+import hardening_tests
+import large_tests
+
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "build" / "bin"
+BIN = Path(os.environ.get("DZ_BIN", ROOT / "build" / "bin"))  # DZ_BIN: binari strumentati
 SEVENZZ = ROOT / "build" / "tools" / "7zz.exe"
 RAR = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WinRAR" / "Rar.exe"
 WORK = ROOT / "build" / "tests"
@@ -40,12 +44,13 @@ def check(name, ok, detail=""):
     results.append((name, ok, detail))
 
 
-def run(archive, password=None, extra=(), exe=None):
-    args = [str(exe or BIN / "dzproto.exe"), *extra]
+def run(archive, password=None, extra=(), exe=None, timeout=120):
+    # Registro dei residui isolato: i test non toccano il profilo dell'utente.
+    args = [str(exe or BIN / "dzproto.exe"), "--journal", str(WORK / "journal"), *extra]
     if password is not None:
         args.append("--password-stdin")
     args.append(str(archive))
-    p = subprocess.run(args, input=((password or "") + "\n").encode(), capture_output=True, timeout=120)
+    p = subprocess.run(args, input=((password or "") + "\n").encode(), capture_output=True, timeout=timeout)
     fields = {"warnings": []}
     for line in p.stdout.decode("utf-8", "replace").splitlines():
         key, _, value = line.partition(" ")
@@ -183,14 +188,6 @@ def rar_formats(payload):
     volumes = sorted((WORK / "fixtures" / "rar5-volumi").iterdir())
     expect_status("rar5-volume-mancante", volumes[0], "missing-volume")
 
-    # RAR4: WinRAR 7 non lo crea piu'; si registra se e' stato possibile provarlo.
-    folder = fixture("rar4")
-    made = subprocess.run([str(RAR), "a", "-r", "-idq", "-ma4", str(folder / "a.rar"), "payload"], cwd=src,
-                          capture_output=True).returncode == 0
-    if made and (folder / "a.rar").read_bytes()[:7] == b"Rar!\x1a\x07\x00":
-        expect_tree("rar4", folder / "a.rar", payload)
-    else:
-        print("NON VERIFICATO  rar4: nessuno strumento disponibile per creare l'archivio")
 
 def zip_of(name, entries):
     path = fixture(name) / "a.zip"
@@ -347,16 +344,20 @@ def streaming_limits_and_robustness(payload):
     folder = case(name)
     shutil.copy(path, folder / "a.tar.gz")
     r = run(folder / "a.tar.gz")
-    peak = int(r.get("peak-memory", 0))
+    peak = int(r.get("peak-commit", 0))
+    working = int(r.get("peak-working-set", 0))
     ok = r["status"] == "ok" and Path(r["output"]).stat().st_size == size and 0 < peak < 100_000_000
-    check(name, ok, f"{r['status']}, picco {peak // 1_000_000} MB per {size // 1_000_000} MB estratti")
+    check(name, ok, f"{r['status']}, commit {peak / 1e6:.1f} MB, working set {working / 1e6:.1f} MB, estratti {size // 1_000_000} MB")
     shutil.rmtree(folder)
 
     name = "limite-memoria-decoder"
     big = fixture(name)
     (big / "g.bin").write_bytes(bytes(100_000_000))
     tool([SEVENZZ, "a", "-md=96m", "-mx5", big / "a.7z", "g.bin"], big)
-    expect_status(name, big / "a.7z", "limit-exceeded", extra=("--max-memory", "48000000"))
+    if "DZ_BIN" in os.environ:  # con ASan il Job Object, che applica questo limite, e' disattivato
+        print("NON VERIFICATO  limite-memoria-decoder: non applicabile ai binari strumentati")
+    else:
+        expect_status(name, big / "a.7z", "limit-exceeded", extra=("--max-memory", "48000000"))
     (big / "g.bin").unlink()
 
     name = "zip-symlink"
@@ -384,7 +385,8 @@ def streaming_limits_and_robustness(payload):
     name = "estrazioni-concorrenti"
     folder = case(name)
     shutil.copy(WORK / "fixtures" / "tar-gz" / "a.tar.gz", folder / "a.tar.gz")
-    processes = [subprocess.Popen([str(BIN / "dzproto.exe"), str(folder / "a.tar.gz")], stdout=subprocess.PIPE)
+    processes = [subprocess.Popen([str(BIN / "dzproto.exe"), "--journal", str(WORK / "journal"),
+                                   str(folder / "a.tar.gz")], stdout=subprocess.PIPE)
                  for _ in range(6)]
     codes = [p.wait(timeout=120) for p in processes]
     made = [p for p in folder.iterdir() if p.is_dir()]
@@ -398,24 +400,7 @@ def streaming_limits_and_robustness(payload):
     (outside / "sentinella.txt").write_text("resta")
     (folder / "a.zip").write_bytes(b"PK\x05\x06" + bytes(18))
     p = subprocess.run([str(BIN / "dz_reparse_test.exe"), str(folder / "a.zip"), str(outside)], capture_output=True)
-    check(name, p.returncode == 0 and not leftovers(folder), f"exit {p.returncode}")
-
-    name = "residuo-dopo-arresto-forzato"
-    folder = case(name)
-    shutil.copy(WORK / "fixtures" / "7z" / "a.7z", folder / "a.7z")
-    (folder / "g.bin").write_bytes(bytes(400_000_000))
-    tool([SEVENZZ, "a", "-mx1", folder / "big.7z", "g.bin"], folder)
-    (folder / "g.bin").unlink()
-    p = subprocess.Popen([str(BIN / "dzproto.exe"), str(folder / "big.7z")], stdout=subprocess.PIPE)
-    for _ in range(2000):
-        if leftovers(folder):
-            break
-        time.sleep(0.002)
-    p.kill()
-    p.wait()
-    print(f"OSSERVATO  dopo l'arresto forzato: pubblicato={(folder / 'g.bin').exists()} residui={leftovers(folder)}")
-    check(name, not (folder / "g.bin").exists(), "nessun risultato parziale pubblicato")
-    shutil.rmtree(folder)
+    check(name, p.returncode == 0 and len(leftovers(folder)) == 1, f"exit {p.returncode}")
 
 
 def main():
@@ -428,6 +413,11 @@ def main():
     layout_and_safety(payload)
     mark_of_the_web(payload)
     streaming_limits_and_robustness(payload)
+    corpus_tests.run(sys.modules[__name__])
+    hardening_tests.resource_limits(sys.modules[__name__])
+    hardening_tests.crash_recovery(sys.modules[__name__])
+    if "--large" in sys.argv:
+        large_tests.run(sys.modules[__name__])
 
     failed = [r for r in results if not r[1]]
     for name, ok, detail in results:

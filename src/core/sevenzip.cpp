@@ -7,6 +7,9 @@
 #include "7zip/Archive/IArchive.h"
 #include "7zip/IPassword.h"
 
+#include <set>
+
+#include "fs.h"
 #include "sevenzip.h"
 
 namespace dz {
@@ -57,7 +60,7 @@ public:
     ~InStream() { for (auto& part : parts_) CloseHandle(part.handle); }
 
     bool Add(const std::wstring& path) {
-        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        HANDLE h = CreateFileW(fs::Long(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
         if (h == INVALID_HANDLE_VALUE) return false;
         LARGE_INTEGER size{};
@@ -98,6 +101,9 @@ private:
     struct Part { HANDLE handle; UInt64 start; UInt64 size; };
     std::vector<Part> parts_;
     UInt64 total_ = 0, pos_ = 0;
+
+public:
+    UInt64 Total() const { return total_; }
 };
 
 // Adatta il ByteReader del core a ISequentialInStream.
@@ -126,6 +132,7 @@ struct Session {
     PasswordProvider* passwords = nullptr;
     bool passwordAsked = false;
     bool passwordMissing = false;
+    bool zip = false;  // vedi FromOem
     bool missingVolume = false;
     Status status = Status::Ok;
 
@@ -144,7 +151,7 @@ class OpenCallback final : public IArchiveOpenCallback,
                            public ICryptoGetTextPassword {
 public:
     DZ_REFCOUNT
-    OpenCallback(Session& session, const std::wstring& path) : session_(session) {
+    OpenCallback(Session& session, const std::wstring& path, EntrySink& sink) : session_(session), sink_(sink) {
         const auto slash = path.find_last_of(L'\\');
         folder_ = path.substr(0, slash + 1);
         name_ = path.substr(slash + 1);
@@ -181,12 +188,16 @@ public:
             session_.missingVolume = true;
             return S_FALSE;
         }
+        if (counted_.insert(volume).second && _wcsicmp(volume.c_str(), name_.c_str()) != 0)
+            sink_.AddInput(in->Total());
         *stream = in;
         return S_OK;
     }
 
 private:
     Session& session_;
+    EntrySink& sink_;
+    std::set<std::wstring> counted_;
     std::wstring folder_, name_;
 };
 
@@ -224,6 +235,47 @@ struct Property {
         return std::nullopt;
     }
 };
+
+// 7-Zip rappresenta come U+EF80..U+EFFF i byte che non sono UTF-8 valido. Negli ZIP senza il flag
+// UTF-8 (per esempio quelli di tar.exe) sono nella pagina OEM, ed e' cosi' che li legge Esplora file.
+std::wstring FromOem(const std::wstring& name) {
+    std::string bytes;
+    bool escaped = false;
+    for (const wchar_t c : name) {
+        if (c < 0x80) {
+            bytes += static_cast<char>(c);
+        } else if (c >= 0xEF80 && c <= 0xEFFF) {
+            bytes += static_cast<char>(c - 0xEF00);
+            escaped = true;
+        } else {
+            return name;  // misto: non si indovina
+        }
+    }
+    if (!escaped) return name;
+    std::wstring out(bytes.size(), L'\0');
+    const int n = MultiByteToWideChar(CP_OEMCP, 0, bytes.data(), static_cast<int>(bytes.size()), out.data(),
+                                      static_cast<int>(out.size()));
+    if (n <= 0) return name;
+    out.resize(n);
+    return out;
+}
+
+// Dizionario LZMA2 piu' grande dichiarato, da una stringa come "LZMA2:24" (log2) o "LZMA2:1536m".
+// Il gestore XZ non chiede il permesso di allocare e riporta l'allocazione fallita come dati corrotti.
+std::uint64_t DeclaredDictionary(const std::wstring& method) {
+    std::uint64_t largest = 0;
+    for (std::size_t at = method.find(L"LZMA2:"); at != std::wstring::npos; at = method.find(L"LZMA2:", at + 6)) {
+        wchar_t* end = nullptr;
+        const std::uint64_t n = _wcstoui64(method.c_str() + at + 6, &end, 10);
+        std::uint64_t size = 0;
+        if (*end == L'k') size = n << 10;
+        else if (*end == L'm') size = n << 20;
+        else if (*end == L'g') size = n << 30;
+        else if (n < 64) size = 1ull << n;
+        if (size > largest) largest = size;
+    }
+    return largest;
+}
 
 class ExtractCallback final : public IArchiveExtractCallback,
                               public ICryptoGetTextPassword,
@@ -263,6 +315,7 @@ public:
 
         Entry entry;
         entry.path = Get(index, kpidPath).Text();
+        if (session_.zip) entry.path = FromOem(entry.path);
         encrypted_ = Get(index, kpidEncrypted).Flag();
         const auto attributes = Get(index, kpidAttrib).Number().value_or(0);
         const bool unixLink = (attributes & 0x8000) && (((attributes >> 16) & 0170000) == 0120000);
@@ -371,8 +424,7 @@ const wchar_t* HandlerName(Format format) {
 }
 
 // "nome.7z.001" -> aggiunge .002, .003 ... finche' esistono.
-bool OpenSource(InStream& in, const std::wstring& path) {
-    if (!in.Add(path)) return false;
+void AddNumberedParts(InStream& in, const std::wstring& path) {
     if (path.size() > 4 && path.compare(path.size() - 4, 4, L".001") == 0) {
         const std::wstring stem = path.substr(0, path.size() - 3);
         for (int n = 2; n <= 999; ++n) {
@@ -381,7 +433,6 @@ bool OpenSource(InStream& in, const std::wstring& path) {
             if (!in.Add(stem + suffix)) break;
         }
     }
-    return true;
 }
 
 class SevenZipDecoder final : public Decoder {
@@ -396,8 +447,12 @@ public:
         Session session;
         session.passwords = request.passwords;
         Ref<InStream> in(new InStream);
-        if (!OpenSource(*in.p, request.archivePath)) return Status::IoError;
-        Ref<OpenCallback> open(new OpenCallback(session, request.archivePath));
+        if (!in.p->Add(request.archivePath)) return Status::IoError;
+        session.zip = request.format == Format::Zip;
+        const UInt64 first = in.p->Total();
+        AddNumberedParts(*in.p, request.archivePath);
+        sink.AddInput(in.p->Total() - first);
+        Ref<OpenCallback> open(new OpenCallback(session, request.archivePath, sink));
         const UInt64 scan = 1 << 22;
         const HRESULT opened = archive.p->Open(in.p, &scan, open.p);
         if (session.passwordMissing) return Status::PasswordRequired;
@@ -409,6 +464,21 @@ public:
         UInt32 count = 0;
         if (archive.p->GetNumberOfItems(&count) != S_OK) return Status::Corrupt;
         if (count > request.limits.maxEntries) return Status::LimitExceeded;
+        std::uint64_t total = 0;
+        for (UInt32 i = 0; i < count; ++i) {
+            Property size;
+            if (archive.p->GetProperty(i, kpidSize, &size.v) != S_OK) continue;
+            const std::uint64_t n = size.Number().value_or(0);
+            total = n > UINT64_MAX - total ? UINT64_MAX : total + n;
+        }
+        const Status expected = sink.Expect(total);
+        if (expected != Status::Ok) return expected;
+        if (request.format == Format::Xz) {
+            Property method;
+            if (archive.p->GetArchiveProperty(kpidMethod, &method.v) == S_OK &&
+                DeclaredDictionary(method.Text()) > request.limits.maxDecoderMemory)
+                return Status::LimitExceeded;
+        }
         return Run(archive.p, session, request.limits, sink);
     }
 

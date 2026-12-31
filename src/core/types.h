@@ -18,6 +18,8 @@ enum class Status {
     UnsafeEntry,
     LimitExceeded,
     IoError,
+    RatioExceeded,  // espansione anomala rispetto all'archivio
+    DiskFull,
 };
 
 enum class Format { Unknown, Zip, SevenZip, Rar4, Rar5, Tar, Gzip, Bzip2, Xz, Zstd };
@@ -31,16 +33,29 @@ struct Entry {
     std::optional<std::uint64_t> mtime;  // FILETIME
 };
 
+// Valori predefiniti; il prodotto potra' renderli configurabili.
 struct Limits {
-    std::uint64_t maxBytes = 64ull << 30;
-    std::uint64_t maxEntries = 500'000;
-    std::uint64_t maxDecoderMemory = 2ull << 30;
+    std::uint64_t maxBytes = 256ull << 30;          // totale estratto, sempre applicato
+    std::uint64_t maxEntries = 1'000'000;
+    std::uint64_t maxDecoderMemory = 4ull << 30;    // vedi DefaultLimits()
+    std::uint64_t maxRatio = 1000;                  // 0 = controllo disattivato
+    std::uint64_t ratioFloor = 1ull << 30;          // sotto questa soglia il rapporto non conta
+    std::uint64_t minFreeBytes = 256ull << 20;      // spazio da lasciare sul disco
+
+    bool RatioExceeded(std::uint64_t output, std::uint64_t input) const {
+        if (!maxRatio || output <= ratioFloor) return false;
+        return output / maxRatio >= (input ? input : 1);
+    }
 };
 
 // Riceve il contenuto decodificato. E' il confine di scrittura, non una sandbox.
 class EntrySink {
 public:
     virtual ~EntrySink() = default;
+    // Byte compressi letti oltre il file principale (altri volumi).
+    virtual void AddInput(std::uint64_t) {}
+    // Dimensione totale dichiarata, se nota prima di iniziare.
+    virtual Status Expect(std::uint64_t) { return Status::Ok; }
     virtual Status Begin(const Entry& entry) = 0;
     virtual Status Write(const void* data, std::size_t size) = 0;
     virtual Status End() = 0;

@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "destination.h"
+#include "fs.h"
 #include "pipe.h"
 
 namespace dz {
@@ -54,8 +55,8 @@ Status CopyToFile(ByteReader& source, const std::wstring& name, EntrySink& sink)
 }
 
 Status ExtractCompressed(const ExtractRequest& request, Decoder& decompressor, const DecoderSet& decoders,
-                         const std::wstring& singleName, EntrySink& sink) {
-    Pipe pipe(request.limits.maxBytes);
+                         const std::wstring& singleName, std::uint64_t inputBytes, EntrySink& sink) {
+    Pipe pipe(request.limits, inputBytes);
     Status outer = Status::Ok;
     std::thread producer([&] {
         try {
@@ -97,7 +98,7 @@ Status ExtractCompressed(const ExtractRequest& request, Decoder& decompressor, c
 struct File {
     HANDLE h;
     explicit File(const std::wstring& path)
-        : h(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)) {}
+        : h(CreateFileW(fs::Long(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)) {}
     ~File() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
 };
 
@@ -110,12 +111,45 @@ std::wstring StreamName(const std::wstring& path) {
 
 }  // namespace
 
+// Record di fine catalogo ZIP: sta negli ultimi 22 byte, piu' un commento di al massimo 64 KiB.
+static bool HasZipTrailer(HANDLE file) {
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size)) return false;
+    const LONGLONG length = std::min<LONGLONG>(size.QuadPart, 22 + 65535);
+    LARGE_INTEGER at;
+    at.QuadPart = size.QuadPart - length;
+    std::string tail(static_cast<std::size_t>(length), '\0');
+    DWORD got = 0;
+    if (!SetFilePointerEx(file, at, nullptr, FILE_BEGIN) ||
+        !ReadFile(file, tail.data(), static_cast<DWORD>(tail.size()), &got, nullptr))
+        return false;
+    tail.resize(got);
+    return tail.find("PK\x05\x06", 0, 4) != std::string::npos;
+}
+
+Limits DefaultLimits() {
+    Limits limits;
+    MEMORYSTATUSEX memory{sizeof(memory)};
+    if (GlobalMemoryStatusEx(&memory))
+        limits.maxDecoderMemory = std::min<std::uint64_t>(limits.maxDecoderMemory, memory.ullTotalPhys / 2);
+    return limits;
+}
+
 Format Detect(const std::wstring& path) {
     File file(path);
     if (file.h == INVALID_HANDLE_VALUE) return Format::Unknown;
     unsigned char head[512]{};
     DWORD got = 0;
     if (!ReadFile(file.h, head, sizeof(head), &got, nullptr)) return Format::Unknown;
+    const Format format = DetectBytes(head, got);
+    // ZIP con dati in testa o diviso in .z01/.zip: la firma non e' all'inizio, il catalogo in coda si'.
+    if (format == Format::Unknown && path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".zip") == 0 &&
+        HasZipTrailer(file.h))
+        return Format::Zip;
+    return format;
+}
+
+Format DetectBytes(const unsigned char* head, std::size_t got) {
     auto starts = [&](const char* magic, std::size_t n) { return got >= n && std::memcmp(head, magic, n) == 0; };
     if (starts("PK\x03\x04", 4) || starts("PK\x05\x06", 4)) return Format::Zip;
     if (starts("7z\xBC\xAF\x27\x1C", 6)) return Format::SevenZip;
@@ -125,12 +159,12 @@ Format Detect(const std::wstring& path) {
     if (starts("BZh", 3)) return Format::Bzip2;
     if (starts("\xFD" "7zXZ\x00", 6)) return Format::Xz;
     if (starts("\x28\xB5\x2F\xFD", 4)) return Format::Zstd;
-    if (got == 512 && LooksLikeTar(head)) return Format::Tar;
+    if (got >= 512 && LooksLikeTar(head)) return Format::Tar;
     return Format::Unknown;
 }
 
 Outcome Extract(const std::wstring& archivePath, const DecoderSet& decoders, PasswordProvider* passwords,
-                const Limits& limits) {
+                const Limits& limits, const std::wstring& journalDir) {
     Outcome outcome;
     const ExtractRequest request{archivePath, Detect(archivePath), passwords, limits};
     Decoder* decoder = decoders.For(request.format);
@@ -139,7 +173,7 @@ Outcome Extract(const std::wstring& archivePath, const DecoderSet& decoders, Pas
         return outcome;
     }
 
-    Destination destination(archivePath, limits);
+    Destination destination(archivePath, limits, journalDir);
     Status status = destination.Prepare();
     if (status == Status::Ok) {
         switch (request.format) {
@@ -147,7 +181,12 @@ Outcome Extract(const std::wstring& archivePath, const DecoderSet& decoders, Pas
             case Format::Bzip2:
             case Format::Xz:
             case Format::Zstd:
-                status = ExtractCompressed(request, *decoder, decoders, StreamName(archivePath), destination);
+            {
+                WIN32_FILE_ATTRIBUTE_DATA data{};
+                GetFileAttributesExW(fs::Long(archivePath).c_str(), GetFileExInfoStandard, &data);
+                const std::uint64_t input = (std::uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+                status = ExtractCompressed(request, *decoder, decoders, StreamName(archivePath), input, destination);
+            }
                 break;
             default:
                 status = decoder->Extract(request, destination);

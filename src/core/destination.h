@@ -1,18 +1,23 @@
 // Unico componente che crea file. Estrae in una cartella di appoggio e poi pubblica.
 #pragma once
+#include <set>
 #include <string>
 #include <vector>
 
+#include "journal.h"
 #include "types.h"
 
 namespace dz {
 
 class Destination final : public EntrySink {
 public:
-    Destination(const std::wstring& archivePath, const Limits& limits) : archive_(archivePath), limits_(limits) {}
-    ~Destination() override;  // rimuove la cartella di appoggio se non pubblicata
+    Destination(const std::wstring& archivePath, const Limits& limits, const std::wstring& journalDir = {})
+        : archive_(archivePath), journalDir_(journalDir), limits_(limits) {}
+    ~Destination() override;  // se non pubblicata, elimina solo cio' che ha creato
 
     Status Prepare();
+    void AddInput(std::uint64_t bytes) override { input_ += bytes; }
+    Status Expect(std::uint64_t totalBytes) override;
     Status Begin(const Entry& entry) override;
     Status Write(const void* data, std::size_t size) override;
     Status End() override;
@@ -21,11 +26,16 @@ public:
     const std::vector<std::wstring>& Warnings() const { return warnings_; }
 
 private:
+    Status Check(std::uint64_t outputBytes) const;
+    Status CheckFreeSpace(std::uint64_t needed) const;
     Status MarkOfTheWeb(void* parent, const std::wstring& name);
+    void Own(void* handle);
     void CloseFile();
 
-    std::wstring archive_, folder_, stagingName_;
+    std::wstring archive_, journalDir_, folder_, stagingName_;
     Limits limits_;
+    Journal journal_;
+    std::set<fs::Id> owned_;
     void* parent_ = nullptr;   // cartella dell'archivio
     void* staging_ = nullptr;  // cartella di appoggio
     void* file_ = nullptr;
@@ -35,7 +45,7 @@ private:
     std::string zone_;  // contenuto di Zone.Identifier dell'archivio
     bool streams_ = false;
     bool published_ = false;
-    std::uint64_t bytes_ = 0, entries_ = 0;
+    std::uint64_t input_ = 0, bytes_ = 0, entries_ = 0, nextSpaceCheck_ = 0;
     std::vector<std::wstring> warnings_;
 };
 

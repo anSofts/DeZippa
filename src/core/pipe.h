@@ -13,16 +13,21 @@ namespace dz {
 
 class Pipe final : public EntrySink, public ByteReader {
 public:
-    explicit Pipe(std::uint64_t maxBytes) : maxBytes_(maxBytes), ring_(1 << 20) {}
+    Pipe(const Limits& limits, std::uint64_t inputBytes) : limits_(limits), input_(inputBytes), ring_(1 << 20) {}
 
     // Lato scrittura
+    void AddInput(std::uint64_t bytes) override {
+        std::lock_guard lock(mutex_);
+        input_ += bytes;
+    }
     Status Begin(const Entry& entry) override {
         return ++streams_ > 1 || entry.kind != EntryKind::File ? Status::Unsupported : Status::Ok;
     }
     Status Write(const void* data, std::size_t size) override {
         auto* p = static_cast<const char*>(data);
         std::unique_lock lock(mutex_);
-        if ((total_ += size) > maxBytes_) return Status::LimitExceeded;
+        if ((total_ += size) > limits_.maxBytes) return Status::LimitExceeded;
+        if (limits_.RatioExceeded(total_, input_)) return Status::RatioExceeded;
         while (size) {
             changed_.wait(lock, [&] { return count_ < ring_.size() || abandoned_; });
             if (abandoned_) return Status::Cancelled;
@@ -63,7 +68,8 @@ public:
 private:
     std::mutex mutex_;
     std::condition_variable changed_;
-    std::uint64_t maxBytes_, total_ = 0;
+    Limits limits_;
+    std::uint64_t input_, total_ = 0;
     std::vector<char> ring_;
     std::size_t head_ = 0, count_ = 0;
     int streams_ = 0;

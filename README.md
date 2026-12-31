@@ -8,13 +8,14 @@ Utility nativa per Windows che estrae un archivio compresso con un doppio clic, 
 
 ## Stato
 
-Ciclo 1 (prototipi): esiste una CLI di prova, **nessun prodotto utilizzabile né rilasci**. I formati verificati e quelli no sono elencati nei [risultati del ciclo 1](docs/ciclo1/README.md).
+Ciclo 1B (irrobustimento del core) concluso: esiste una CLI di prova, **nessun prodotto utilizzabile né rilasci**. Risultati e limiti: [ciclo 1B](docs/ciclo1b/README.md). Prima della release stabile i decoder andranno isolati ([proposta 1C](docs/ciclo1c/PROPOSTA.md), da approvare).
 
 ## Documenti
 
 - [Specifica di progetto](docs/SPECIFICA.md)
 - [Architettura](docs/architettura.md) e [decisione sul motore](docs/decisioni/0001-motore-di-estrazione.md)
-- [Risultati del ciclo 1](docs/ciclo1/README.md)
+- [Threat model](docs/threat-model.md)
+- Risultati: [ciclo 1](docs/ciclo1/README.md), [ciclo 1B](docs/ciclo1b/README.md)
 - Storico: [fase 1](docs/fase1/README.md), [fase 1.1](docs/fase1.1/README.md)
 
 ## Licenza
