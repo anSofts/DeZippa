@@ -3,6 +3,8 @@
 #include <cwctype>
 #include <cwchar>
 
+#include <windows.h>
+
 namespace dz::paths {
 
 std::wstring Numbered(const std::wstring& name, int n, bool directory) {
@@ -72,7 +74,7 @@ std::wstring BaseName(const std::wstring& archive) {
 // Schemi ammessi: nome.ext.NNN, nome.zip con nome.zNN, nome.partN.rar, nome.rar con nome.rNN/sNN...
 // Il worker non puo' ottenere altri file della cartella.
 bool IsVolumeName(const std::wstring& main, const std::wstring& candidate) {
-    if (candidate.empty() || candidate.size() > 255 || candidate.find_first_of(L"\\/:") != std::wstring::npos ||
+    if (candidate.empty() || candidate.size() > 255 || candidate.find_first_of(std::wstring(L"\\/:\0", 4)) != std::wstring::npos ||
         candidate == L"." || candidate == L"..")
         return false;
     auto lower = [](std::wstring s) {
@@ -106,6 +108,30 @@ bool IsVolumeName(const std::wstring& main, const std::wstring& candidate) {
     }
     if (extension == L"zip") return rest.size() >= 3 && rest[0] == L'z' && digits(rest.substr(1));
     return false;
+}
+
+std::wstring Display(const std::wstring& name, std::size_t limit) {
+    std::wstring out;
+    for (const wchar_t c : name) {
+        // Controlli, direzione (LRM, RLM, ALM, incorporamenti, sostituzioni, isolamenti), separatori di
+        // riga e spazi invisibili. I caratteri delle scritture da destra a sinistra restano.
+        const bool hidden = c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x061C || c == 0x200B || c == 0x200E ||
+                            c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF;
+        if (hidden) {
+            wchar_t code[12];
+            swprintf_s(code, L"[U+%04X]", static_cast<unsigned>(c));
+            out += code;
+        } else {
+            out += c;
+        }
+    }
+    if (limit >= 16 && out.size() > limit) {
+        std::size_t head = (limit - 1) / 2, tail = out.size() - (limit - 1 - head);
+        if (IS_HIGH_SURROGATE(out[head - 1])) --head;  // non si spezza una coppia
+        if (IS_LOW_SURROGATE(out[tail])) ++tail;
+        out = out.substr(0, head) + L"\u2026" + out.substr(tail);
+    }
+    return out;
 }
 
 }  // namespace dz::paths

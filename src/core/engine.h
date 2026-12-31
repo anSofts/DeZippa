@@ -13,6 +13,7 @@ struct Outcome {
     Status status = Status::Ok;
     std::wstring output;  // percorso creato, solo se Ok
     std::vector<std::wstring> warnings;
+    std::uint64_t skippedLinks = 0;  // collegamenti presenti nell'archivio e non creati
     WorkerStats worker;
 };
 

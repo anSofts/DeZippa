@@ -94,20 +94,23 @@ class RemotePassword final : public dz::PasswordProvider {
 public:
     explicit RemotePassword(Link& link) : link_(link) {}
     ~RemotePassword() override {
-        if (value_) SecureZeroMemory(value_->data(), value_->size() * sizeof(wchar_t));
+        if (value_) dz::Wipe(*value_);
     }
     std::optional<std::wstring> Password() override {
         std::lock_guard lock(link_.asking);
         if (!asked_) {
             std::vector<char> reply;
-            if (!link_.Ask(Msg::NeedPassword, {}, Msg::PasswordReply, reply)) return std::nullopt;
+            const bool answered = link_.Ask(Msg::NeedPassword, {}, Msg::PasswordReply, reply);
             asked_ = true;
-            dz::ipc::In in(reply);
-            std::uint8_t present = 0;
             std::wstring text;
-            if (in.Get(present) && present && in.Text(text)) value_ = text;
+            if (answered) {
+                dz::ipc::In in(reply);
+                std::uint8_t present = 0;
+                if (in.Get(present) && present && in.Text(text)) value_.emplace(text);
+            }
             SecureZeroMemory(reply.data(), reply.size());
-            SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+            link_.channel.WipeReceived();
+            dz::Wipe(text);
         }
         return value_;
     }
@@ -152,7 +155,7 @@ Status Run(Link& link) {
 
     first.handle = reinterpret_cast<void*>(handle);
     const auto main7z = dz::LoadSevenZip(DllPath());
-    if (!main7z) return Status::Unsupported;
+    if (!main7z) return Status::DecoderUnavailable;
     dz::DecoderSet decoders;
     decoders.UseForAll(*main7z);  // un decoder proprio sostituisce un formato con Use()
 

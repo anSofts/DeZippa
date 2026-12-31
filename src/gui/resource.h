@@ -18,6 +18,8 @@
 #define IDS_PROMPT 403
 #define IDS_RETRY 404
 #define IDS_FAILED 405
+#define IDS_LINKS 406
+#define IDS_NO_MARK 407
 
 // Messaggi d'errore: IDS_ERROR + valore di dz::Status.
 #define IDS_ERROR 1000

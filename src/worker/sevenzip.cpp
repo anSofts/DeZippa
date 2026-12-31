@@ -86,10 +86,11 @@ public:
     }
 
     STDMETHOD(Seek)(Int64 offset, UInt32 origin, UInt64* newPosition) noexcept override {
-        Int64 base = origin == STREAM_SEEK_SET ? 0 : origin == STREAM_SEEK_CUR ? static_cast<Int64>(pos_)
-                                                                             : static_cast<Int64>(total_);
-        if (base + offset < 0) return HRESULT_FROM_WIN32(ERROR_NEGATIVE_SEEK);
-        pos_ = base + offset;
+        if (origin > STREAM_SEEK_END) return STG_E_INVALIDFUNCTION;
+        const Int64 base = origin == STREAM_SEEK_SET ? 0 : static_cast<Int64>(origin == STREAM_SEEK_CUR ? pos_ : total_);
+        if (offset > 0 && offset > INT64_MAX - base) return E_INVALIDARG;
+        if (offset < 0 && offset < -base) return HRESULT_FROM_WIN32(ERROR_NEGATIVE_SEEK);
+        pos_ = static_cast<UInt64>(base + offset);
         if (newPosition) *newPosition = pos_;
         return S_OK;
     }
@@ -138,7 +139,7 @@ struct Session {
         auto password = passwords ? passwords->Password() : std::nullopt;
         if (!password) { passwordMissing = true; return E_ABORT; }
         *out = SysAllocString(password->c_str());
-        SecureZeroMemory(password->data(), password->size() * sizeof(wchar_t));
+        Wipe(*password);
         return *out ? S_OK : E_OUTOFMEMORY;
     }
 };
@@ -166,6 +167,7 @@ public:
         if (propID == kpidName) {
             value->vt = VT_BSTR;
             value->bstrVal = SysAllocString(name_.c_str());
+            if (!value->bstrVal) return E_OUTOFMEMORY;
         }
         return S_OK;
     }
@@ -221,6 +223,11 @@ private:
 
 struct Property {
     PROPVARIANT v{};
+    Property() = default;
+    // Una copia libererebbe due volte la stessa stringa: si puo' solo spostare.
+    Property(const Property&) = delete;
+    Property& operator=(const Property&) = delete;
+    Property(Property&& other) noexcept : v(other.v) { other.v = {}; }
     ~Property() { PropVariantClear(&v); }
     bool Flag() const { return v.vt == VT_BOOL && v.boolVal != VARIANT_FALSE; }
     std::wstring Text() const { return v.vt == VT_BSTR && v.bstrVal ? v.bstrVal : L""; }
@@ -459,10 +466,10 @@ public:
     bool Ok() const { return library_.Ok(); }
 
     Status Extract(const ExtractRequest& request, EntrySink& sink) override {
+        Session session;  // distrutta dopo la chiusura dell'archivio, che tiene i callback
         Archive archive(library_, request.format);
         if (!archive.p) return Status::Unsupported;
 
-        Session session;
         session.passwords = request.passwords;
         Ref<InStream> in(new InStream);
         Volume first;
@@ -509,6 +516,7 @@ public:
     }
 
     Status ExtractStream(Format format, ByteReader& source, const Limits& limits, EntrySink& sink) override {
+        Session session;
         Archive archive(library_, format);
         if (!archive.p) return Status::Unsupported;
         IArchiveOpenSeq* sequential = nullptr;
@@ -518,7 +526,6 @@ public:
         const HRESULT opened = sequential->OpenSeq(in.p);
         sequential->Release();
         if (opened != S_OK) return Status::Corrupt;
-        Session session;
         return Run(archive.p, session, limits, sink);
     }
 

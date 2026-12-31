@@ -28,6 +28,6 @@ std::wstring DefaultWorkerPath();
 // path vuoto = solo diagnostica (lines riceve formati e metodi di 7z.dll).
 Status DecodeIsolated(const Isolation& isolation, const std::wstring& path, Format format,
                       PasswordProvider* passwords, const Limits& limits, EntrySink& sink, WorkerStats& stats,
-                      std::vector<std::wstring>* lines = nullptr);
+                      std::vector<std::wstring>* lines = nullptr, HANDLE source = nullptr);
 
 }  // namespace dz

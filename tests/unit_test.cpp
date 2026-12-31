@@ -1,0 +1,456 @@
+// Prove di regressione dei componenti, in processo. Una riga "PASS|FAIL nome" per prova.
+// Uso: dz_unit_test CARTELLA_DI_LAVORO (vuota).
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "associations.h"
+#include "destination.h"
+#include "paths.h"
+#include "serve.h"
+
+namespace {
+
+using dz::Status;
+using dz::ipc::Msg;
+
+std::wstring work;
+
+void Check(const char* name, bool ok) { std::printf("%s %s\n", ok ? "PASS" : "FAIL", name); }
+
+// Un worker finto: cio' che scrive e' preparato in anticipo.
+struct Script final : dz::ipc::Channel {
+    std::vector<char> in;
+    std::size_t at = 0;
+    bool Read(void* out, std::size_t size) override {
+        if (size > in.size() - at) return false;
+        std::memcpy(out, in.data() + at, size);
+        at += size;
+        return true;
+    }
+    bool Write(const void*, std::size_t) override { return true; }
+
+    void Raw(Msg type, const void* data, std::size_t size) {
+        const std::uint32_t header[2] = {static_cast<std::uint32_t>(type), static_cast<std::uint32_t>(size)};
+        const char* h = reinterpret_cast<const char*>(header);
+        in.insert(in.end(), h, h + sizeof(header));
+        const char* d = static_cast<const char*>(data);
+        if (size) in.insert(in.end(), d, d + size);
+    }
+    void Send(Msg type, const dz::ipc::Out& out) { Raw(type, out.data.data(), out.data.size()); }
+    void Hello() {
+        dz::ipc::Out out;
+        out.Put(dz::ipc::kVersion);
+        Send(Msg::Hello, out);
+    }
+    void Entry(int kind, const std::wstring& path, std::optional<std::uint64_t> size) {
+        dz::ipc::Out out;
+        out.Put(static_cast<std::uint8_t>(kind));
+        out.Put(static_cast<std::uint8_t>(size ? 1 : 0));
+        out.Put(size.value_or(0));
+        out.Put(std::uint64_t{0});
+        out.Text(path);
+        Send(Msg::Entry, out);
+    }
+    void Data(const std::string& bytes) { Raw(Msg::Data, bytes.data(), bytes.size()); }
+    void End() { Raw(Msg::End, nullptr, 0); }
+    void Done(Status status) {
+        dz::ipc::Out out;
+        out.Put(static_cast<std::uint32_t>(status));
+        Send(Msg::Done, out);
+    }
+};
+
+struct Accept final : dz::EntrySink {
+    Status Begin(const dz::Entry&) override { return Status::Ok; }
+    Status Write(const void*, std::size_t) override { return Status::Ok; }
+    Status End() override { return Status::Ok; }
+};
+
+Status Run(Script& script) {
+    Accept sink;
+    dz::ServeContext context{sink};
+    dz::JobInfo job;
+    job.name = L"a.zip";
+    return dz::Serve(script, job, context);
+}
+
+void Protocol() {
+    auto entry = [](int kind, std::optional<std::uint64_t> size, const std::string& data) {
+        Script s;
+        s.Hello();
+        s.Entry(kind, L"a", size);
+        if (!data.empty()) s.Data(data);
+        s.End();
+        s.Done(Status::Ok);
+        return Run(s);
+    };
+    Check("ipc-dimensione-esatta", entry(0, 3, "abc") == Status::Ok);
+    Check("ipc-dati-oltre-il-dichiarato", entry(0, 2, "abc") == Status::Corrupt);
+    Check("ipc-voce-chiusa-troppo-presto", entry(0, 4, "abc") == Status::Corrupt);
+    Check("ipc-dimensione-sconosciuta", entry(0, std::nullopt, "abc") == Status::Ok);
+    Check("ipc-cartella-con-dimensione-dichiarata", entry(1, 4096, "") == Status::Ok);
+    Check("ipc-dati-in-una-cartella", entry(1, std::nullopt, "abc") == Status::WorkerFailed);
+    Check("ipc-dati-in-un-collegamento", entry(2, std::nullopt, "abc") == Status::WorkerFailed);
+
+    // Ogni valore dell'enumerazione: il worker puo' dichiarare solo i propri.
+    bool exact = true;
+    for (std::uint32_t value = 0; value < 40; ++value) {
+        Script s;
+        s.Hello();
+        s.Done(static_cast<Status>(value));
+        const Status got = Run(s);
+        const bool allowed = value == 0 || value == 2 || value == 3 || value == 4 || value == 5 || value == 6 ||
+                             value == 8 || value == 9 || value == 10 || value == 15;
+        if (got != (allowed ? static_cast<Status>(value) : Status::WorkerFailed)) exact = false;
+    }
+    Check("ipc-esiti-riservati-al-padre", exact);
+
+    Script line;
+    line.Hello();
+    dz::ipc::Out text;
+    text.Text(L"x");
+    line.Send(Msg::Line, text);
+    line.Done(Status::Ok);
+    Check("ipc-diagnostica-solo-se-richiesta", Run(line) == Status::WorkerFailed);
+
+    Script cut;
+    cut.Hello();
+    cut.Entry(0, L"a", 10);
+    cut.Data("abc");
+    Check("ipc-fine-del-canale-nella-voce", Run(cut) == Status::WorkerFailed);
+}
+
+void Write(const std::wstring& path, const std::string& content) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD written = 0;
+    WriteFile(h, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+    CloseHandle(h);
+}
+
+std::string Read(const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    std::string out(1 << 20, '\0');
+    DWORD got = 0;
+    ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &got, nullptr);
+    CloseHandle(h);
+    out.resize(got);
+    return out;
+}
+
+std::wstring Folder(const wchar_t* name) {
+    const std::wstring path = work + L"\\" + name;
+    CreateDirectoryW(path.c_str(), nullptr);
+    return path;
+}
+
+std::wstring Staging(const std::wstring& folder) {
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileW((folder + L"\\.dezippa-*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return {};
+    FindClose(find);
+    return folder + L"\\" + data.cFileName;
+}
+
+Status AddFile(dz::Destination& destination, const std::wstring& path, const std::string& content) {
+    dz::Entry entry;
+    entry.path = path;
+    Status status = destination.Begin(entry);
+    if (status == Status::Ok) status = destination.Write(content.data(), content.size());
+    return status == Status::Ok ? destination.End() : status;
+}
+
+// Un altro programma infila un file nella cartella di appoggio: non deve essere pubblicato.
+void ForeignObject(const wchar_t* label, const char* name, bool nested) {
+    const std::wstring folder = Folder(label);
+    Write(folder + L"\\a.zip", "PK");
+    std::wstring output;
+    Status status;
+    {
+        dz::Destination destination(folder + L"\\a.zip", dz::Limits{});
+        status = destination.Prepare();
+        AddFile(destination, L"dentro/uno.txt", "uno");
+        if (!nested) AddFile(destination, L"due.txt", "due");
+        Write(Staging(folder) + (nested ? L"\\dentro\\estraneo.txt" : L"\\estraneo.txt"), "altrui");
+        if (status == Status::Ok) status = destination.Publish(output);
+    }
+    const std::wstring kept = Staging(folder) + (nested ? L"\\dentro\\estraneo.txt" : L"\\estraneo.txt");
+    Check(name, status == Status::UnsafeEntry && output.empty() && Read(kept) == "altrui" &&
+                    GetFileAttributesW((folder + L"\\dentro").c_str()) == INVALID_FILE_ATTRIBUTES &&
+                    GetFileAttributesW((folder + L"\\a").c_str()) == INVALID_FILE_ATTRIBUTES);
+}
+
+Status Extracted(const std::wstring& archive, std::wstring& output) {
+    dz::Destination destination(archive, dz::Limits{});
+    Status status = destination.Prepare();
+    if (status == Status::Ok) status = AddFile(destination, L"uno.txt", "uno");
+    if (status == Status::Ok) status = destination.Publish(output);
+    return status;
+}
+
+void MarkOfTheWeb() {
+    const std::wstring folder = Folder(L"motw");
+    Write(folder + L"\\a.zip", "PK");
+    const std::string zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=" + std::string(9000, 'u') + "\r\n";
+    Write(folder + L"\\a.zip:Zone.Identifier", zone);
+    std::wstring output;
+    const Status status = Extracted(folder + L"\\a.zip", output);
+    Check("motw-lungo-copiato-per-intero", status == Status::Ok && Read(output + L":Zone.Identifier") == zone);
+
+    Write(folder + L"\\b.zip", "PK");
+    Write(folder + L"\\b.zip:Zone.Identifier", std::string(100'000, 'x'));
+    Check("motw-oltre-il-limite-non-si-tronca",
+          Extracted(folder + L"\\b.zip", output) != Status::Ok &&
+              GetFileAttributesW((folder + L"\\uno 2.txt").c_str()) == INVALID_FILE_ATTRIBUTES);
+
+    // Il marchio sta su un volume successivo: vale per tutta la serie.
+    const std::wstring series = Folder(L"motw-serie");
+    Write(series + L"\\a.7z.001", "x");
+    Write(series + L"\\a.7z.002", "y");
+    const std::string web = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    Write(series + L"\\a.7z.002:Zone.Identifier", web);
+    Check("motw-dal-volume-piu-restrittivo",
+          Extracted(series + L"\\a.7z.001", output) == Status::Ok && Read(output + L":Zone.Identifier") == web);
+}
+
+void Names() {
+    const std::wstring folder = Folder(L"nomi");
+    HANDLE root = CreateFileW(folder.c_str(), dz::fs::kDirAccess, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    // 32768 + 1 caratteri: la lunghezza in byte, ridotta a 16 bit, indicherebbe solo "v".
+    const std::wstring huge = L"v" + std::wstring(32768, L'x');
+    HANDLE out = nullptr;
+    const NTSTATUS status = dz::fs::OpenAt(root, huge, GENERIC_WRITE, FILE_CREATE, FILE_NON_DIRECTORY_FILE, out);
+    if (out) CloseHandle(out);
+    CloseHandle(root);
+    Check("fs-nome-troppo-lungo-rifiutato",
+          status < 0 && GetFileAttributesW((folder + L"\\v").c_str()) == INVALID_FILE_ATTRIBUTES);
+}
+
+void DisplayNames() {
+    using dz::paths::Display;
+    Check("nomi-bidi-resi-visibili",
+          Display(L"fattura\x202E" L"fdp.exe") == L"fattura[U+202E]fdp.exe" &&
+              Display(L"a\x200F\x2066" L"b\x2069\nc") == L"a[U+200F][U+2066]b[U+2069][U+000A]c");
+    bool all = true;
+    for (const int c : {0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068,
+                            0x2069, 0x2028, 0x0007, 0x009B})
+        all = all && Display(std::wstring(1, static_cast<wchar_t>(c))).find(static_cast<wchar_t>(c)) == std::wstring::npos;
+    Check("nomi-tutti-i-controlli-neutralizzati", all);
+    // Ebraico, arabo, legatori, combinanti, '&' e "%1" restano come sono.
+    const std::wstring legit = L"\x05D0\x05D1 \x0627\x0644 x\x200D" L"y e\x0301 A&B %1 %2.zip";
+    Check("nomi-legittimi-invariati", Display(legit) == legit);
+    const std::wstring longName = std::wstring(200, L'a') + L".zip", cut = Display(longName, 40);
+    bool pairs = true;
+    std::wstring emoji;
+    for (int i = 0; i < 100; ++i) emoji += L"\xD83D\xDE00";
+    for (std::size_t limit = 16; limit < 60; ++limit) {
+        const std::wstring text = Display(emoji, limit);
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if (IS_HIGH_SURROGATE(text[i]) && (i + 1 == text.size() || !IS_LOW_SURROGATE(text[i + 1]))) pairs = false;
+            if (IS_LOW_SURROGATE(text[i]) && (i == 0 || !IS_HIGH_SURROGATE(text[i - 1]))) pairs = false;
+        }
+        if (text.size() > limit) pairs = false;
+    }
+    Check("nomi-lunghi-accorciati", cut.size() == 40 && cut.substr(cut.size() - 4) == L".zip" && pairs);
+}
+
+void Volumes() {
+    using dz::paths::IsVolumeName;
+    Check("volumi-nomi-ambigui-rifiutati",
+          !IsVolumeName(L"a.7z.001", std::wstring(L"a.7z.002\0x", 10)) && !IsVolumeName(L"a.7z.001", L"a.7z.002:s") &&
+              !IsVolumeName(L"a.7z.001", L"..\\a.7z.002") && !IsVolumeName(L"a.7z.001", L"a.7z.002 ") &&
+              !IsVolumeName(L"a.7z.001", L"b.7z.002") && IsVolumeName(L"a.7z.001", L"a.7z.002") &&
+              !IsVolumeName(std::wstring(L"a\0b", 3), std::wstring(L"a\0b", 3)));
+}
+
+// --- Associazioni, su una chiave di appoggio: la configurazione dell'utente non si tocca. ---
+
+std::wstring Dump(HKEY root, const std::wstring& path) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, path.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) return L"-";
+    std::vector<std::wstring> lines;
+    wchar_t name[512];
+    BYTE data[4096];
+    for (DWORD i = 0;; ++i) {
+        DWORD length = 512, size = sizeof(data), type = 0;
+        if (RegEnumValueW(key, i, name, &length, nullptr, &type, data, &size) != ERROR_SUCCESS) break;
+        lines.push_back(L"v " + std::wstring(name, length) + L" " + std::to_wstring(type) + L" " +
+                        std::wstring(data, data + size));
+    }
+    for (DWORD i = 0;; ++i) {
+        DWORD length = 512;
+        if (RegEnumKeyExW(key, i, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        lines.push_back(L"k " + std::wstring(name, length) + L" {" + Dump(key, std::wstring(name, length)) + L"}");
+    }
+    RegCloseKey(key);
+    std::sort(lines.begin(), lines.end());
+    std::wstring out;
+    for (const auto& line : lines) out += line + L"\n";
+    return out;
+}
+
+struct Scratch {
+    std::wstring path = L"Software\\DeZippaUnitTest-" + std::to_wstring(GetCurrentProcessId());
+    HKEY key = nullptr;
+    Scratch() { Reset(); }
+    ~Scratch() { Remove(); }
+    void Remove() {
+        if (key) RegCloseKey(key);
+        key = nullptr;
+        RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
+        RegDeleteKeyW(HKEY_CURRENT_USER, path.c_str());
+    }
+    void Reset() {
+        Remove();
+        RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr);
+    }
+    void Set(const wchar_t* sub, const wchar_t* name, const wchar_t* text) {
+        RegSetKeyValueW(key, sub, name, REG_SZ, text, static_cast<DWORD>((wcslen(text) + 1) * sizeof(wchar_t)));
+    }
+    std::wstring Get(const wchar_t* sub, const wchar_t* name) {
+        wchar_t text[512];
+        DWORD size = sizeof(text);
+        return RegGetValueW(key, sub, name, RRF_RT_REG_SZ, nullptr, text, &size) == ERROR_SUCCESS ? text : L"-";
+    }
+    std::wstring All() { return Dump(key, L""); }
+    // Come una macchina con scelte e programmi di altri.
+    void Foreign() {
+        Set(L"Software\\Classes\\.zip", L"", L"WinRAR.ZIP");
+        Set(L"Software\\Classes\\.zip\\OpenWithProgids", L"WinRAR.ZIP", L"");
+        Set(L"Software\\Classes\\WinRAR.ZIP\\shell\\open\\command", L"", L"rar \"%1\"");
+        Set(L"Software\\RegisteredApplications", L"Altro", L"Software\\Altro");
+        Set(L"Software\\anSofts\\AltroProdotto", L"a", L"b");
+        RegCloseKey([this] {
+            HKEY empty = nullptr;
+            RegCreateKeyExW(key, L"Software\\Classes\\.7z", 0, nullptr, 0, KEY_READ, nullptr, &empty, nullptr);
+            return empty;
+        }());
+    }
+};
+
+void Associations() {
+    using dz::assoc::Result;
+    const std::wstring exe = L"C:\\Programmi di prova \x00E8 \x65E5\\DeZippa.exe";
+    Scratch scratch;
+    dz::assoc::Options options;
+    options.root = scratch.key;
+    auto reset = [&](bool foreign) {
+        scratch.Reset();
+        options.root = scratch.key;
+        if (foreign) scratch.Foreign();
+        return scratch.All();
+    };
+
+    for (const bool foreign : {false, true}) {
+        const std::wstring before = reset(foreign);
+        const bool ok = dz::assoc::Register(exe, options) == Result::Ok;
+        const std::wstring once = scratch.All();
+        const bool again = dz::assoc::Register(exe, options) == Result::Ok && scratch.All() == once;
+        const bool command = scratch.Get(L"Software\\Classes\\anSofts.DeZippa.zip\\shell\\open\\command", L"") ==
+                             L"\"" + exe + L"\" \"%1\"";
+        const bool kept = !foreign || scratch.Get(L"Software\\Classes\\.zip", L"") == L"WinRAR.ZIP";
+        const bool removed = dz::assoc::Unregister(options) == Result::Ok && scratch.All() == before;
+        const bool twice = dz::assoc::Unregister(options) == Result::Ok && scratch.All() == before;
+        Check(foreign ? "assoc-configurazione-altrui" : "assoc-configurazione-pulita",
+              ok && again && command && kept && removed && twice);
+    }
+
+    // Un errore a ogni singolo passo: si torna esattamente a prima.
+    bool rolledBack = true;
+    for (int step = 0; step < dz::assoc::Steps(); ++step) {
+        const std::wstring before = reset(true);
+        options.failAt = step;
+        if (dz::assoc::Register(exe, options) != Result::Failed || scratch.All() != before) rolledBack = false;
+    }
+    options.failAt = -1;
+    Check("assoc-ripristino-a-ogni-passo", rolledBack);
+
+    // Anche quando la registrazione sostituisce valori di una precedente.
+    reset(true);
+    dz::assoc::Register(L"C:\\vecchio\\DeZippa.exe", options);
+    const std::wstring old = scratch.All();
+    options.failAt = dz::assoc::Steps() - 1;
+    Check("assoc-ripristino-dei-valori-precedenti",
+          dz::assoc::Register(exe, options) == Result::Failed && scratch.All() == old);
+    options.failRestore = true;
+    Check("assoc-ripristino-incompleto-segnalato", dz::assoc::Register(exe, options) == Result::Incomplete);
+    options = {};
+    options.root = scratch.key;
+    Check("assoc-rimozione-dopo-un-guasto", dz::assoc::Unregister(options) == Result::Ok &&
+                                                scratch.Get(L"Software\\RegisteredApplications", L"DeZippa") == L"-" &&
+                                                scratch.Get(L"Software\\Classes\\.zip", L"") == L"WinRAR.ZIP");
+
+    // Aggiunte di altri dentro le nostre chiavi, fatte dopo la registrazione.
+    reset(true);
+    dz::assoc::Register(exe, options);
+    scratch.Set(L"Software\\Classes\\anSofts.DeZippa.zip\\ShellEx", L"altri", L"1");
+    scratch.Set(L"Software\\Classes\\Applications\\DeZippa.exe", L"NoStartPage", L"2");
+    scratch.Set(L"Software\\Classes\\.zip", L"", L"anSofts.DeZippa.zip");  // scelta successiva dell'utente
+    scratch.Set(L"Software\\anSofts\\DeZippa", L"preferenza", L"3");
+    dz::assoc::Unregister(options);
+    Check("assoc-modifiche-successive-conservate",
+          scratch.Get(L"Software\\Classes\\anSofts.DeZippa.zip\\ShellEx", L"altri") == L"1" &&
+              scratch.Get(L"Software\\Classes\\Applications\\DeZippa.exe", L"NoStartPage") == L"2" &&
+              scratch.Get(L"Software\\Classes\\.zip", L"") == L"anSofts.DeZippa.zip" &&
+              scratch.Get(L"Software\\anSofts\\DeZippa", L"preferenza") == L"3" &&
+              scratch.Get(L"Software\\Classes\\anSofts.DeZippa.zip\\shell\\open\\command", L"") == L"-");
+
+    Check("assoc-percorso-con-segnaposto-rifiutato",
+          dz::assoc::Register(L"C:\\a%1\\DeZippa.exe", options) == Result::Failed);
+
+    const std::wstring before = reset(true);
+    std::vector<std::thread> threads;
+    bool all = true;
+    for (int t = 0; t < 4; ++t)
+        threads.emplace_back([&] {
+            for (int i = 0; i < 15; ++i)
+                if (dz::assoc::Register(exe, options) != Result::Ok || dz::assoc::Unregister(options) != Result::Ok)
+                    all = false;
+        });
+    for (auto& thread : threads) thread.join();
+    Check("assoc-concorrenti", all && scratch.All() == before);
+}
+
+// Si guarda di proposito oltre la lunghezza della stringa: ASan lo segnalerebbe come sconfinamento.
+__declspec(no_sanitize_address) bool AllZero(const wchar_t* at, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i)
+        if (at[i]) return false;
+    return true;
+}
+
+void Secrets() {
+    bool clean = true;
+    for (const std::size_t length : {std::size_t{5}, std::size_t{200}}) {
+        std::wstring text(length, L'p');
+        text.resize(1);  // i caratteri restano in memoria oltre la lunghezza attuale
+        const wchar_t* at = text.data();
+        const std::size_t capacity = text.capacity();
+        dz::Wipe(text);
+        clean = clean && AllZero(at, capacity);
+        clean = clean && text.empty() && text.data() == at;
+    }
+    Check("segreti-azzerata-tutta-la-capacita", clean);
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc < 2) return 64;
+    work = argv[1];
+    Protocol();
+    ForeignObject(L"estraneo", "staging-oggetto-estraneo", false);
+    ForeignObject(L"estraneo-interno", "staging-oggetto-estraneo-interno", true);
+    MarkOfTheWeb();
+    Names();
+    DisplayNames();
+    Volumes();
+    Secrets();
+    Associations();
+    return 0;
+}

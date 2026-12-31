@@ -8,6 +8,8 @@ namespace dz {
 namespace {
 
 constexpr std::uint64_t kSpaceCheckEvery = 64ull << 20;
+constexpr std::size_t kMaxZone = 64 << 10;
+constexpr NTSTATUS kNotFound = static_cast<NTSTATUS>(0xC0000034L);
 
 Status FromNt(NTSTATUS status) {
     if (status == fs::kDiskFull) return Status::DiskFull;
@@ -16,10 +18,31 @@ Status FromNt(NTSTATUS status) {
     return Status::IoError;
 }
 
-Status FromLastError() {
-    const DWORD error = GetLastError();
+Status FromError(DWORD error) {
     if (error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL) return Status::DiskFull;
     return error == ERROR_ACCESS_DENIED ? Status::AccessDenied : Status::IoError;
+}
+
+Status FromLastError() { return FromError(GetLastError()); }
+
+// Legge per intero lo stream del marchio; oltre il limite si rifiuta invece di troncare.
+Status ReadStream(HANDLE stream, std::string& out) {
+    out.clear();
+    char buffer[4096];
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(stream, buffer, sizeof(buffer), &got, nullptr)) return FromLastError();
+        if (!got) return Status::Ok;
+        if (out.size() + got > kMaxZone) return Status::IoError;
+        out.append(buffer, got);
+    }
+}
+
+// Zona dichiarata; un marchio senza numero leggibile conta come Internet.
+int ZoneId(const std::string& zone) {
+    if (zone.empty()) return -1;
+    const auto at = zone.find("ZoneId=");
+    return at == std::string::npos ? 3 : atoi(zone.c_str() + at + 7);
 }
 
 }  // namespace
@@ -38,6 +61,8 @@ Destination::~Destination() {
 }
 
 void Destination::CloseFile() {
+    // Su FAT ed exFAT l'identificativo puo' cambiare mentre il file cresce: si registra anche quello finale.
+    if (file_ && !stable_) Own(file_);
     if (file_) CloseHandle(file_);
     if (fileParent_ && fileParent_ != staging_) CloseHandle(fileParent_);
     file_ = fileParent_ = nullptr;
@@ -50,40 +75,83 @@ void Destination::Own(void* handle) {
     journal_.Add(id);
 }
 
-Status Destination::Prepare() {
+// Il marchio dell'archivio e quello degli altri volumi della serie: vince la zona meno fidata.
+Status Destination::ReadOrigin(void* source) {
+    HANDLE stream = nullptr;
+    if (source) {
+        const NTSTATUS status = fs::OpenAt(source, L":Zone.Identifier", GENERIC_READ, FILE_OPEN,
+                                           FILE_NON_DIRECTORY_FILE, stream);
+        if (status < 0 && streams_ && status != kNotFound) return FromNt(status);
+    } else {
+        stream = CreateFileW((fs::Long(archive_) + L":Zone.Identifier").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                             nullptr, OPEN_EXISTING, 0, nullptr);
+        const DWORD error = GetLastError();
+        if (stream == INVALID_HANDLE_VALUE) {
+            stream = nullptr;
+            if (streams_ && error != ERROR_FILE_NOT_FOUND) return FromError(error);
+        }
+    }
+    if (stream) {
+        const Status status = ReadStream(stream, zone_);
+        CloseHandle(stream);
+        if (status != Status::Ok) return status;
+    }
+
+    const std::wstring main = archive_.substr(folder_.size() + 1);
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileW(fs::Long(folder_ + L"\\" + main.substr(0, main.find(L'.')) + L"*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return Status::Ok;
+    Status status = Status::Ok;
+    do {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || _wcsicmp(data.cFileName, main.c_str()) == 0 ||
+            !paths::IsVolumeName(main, data.cFileName))
+            continue;
+        HANDLE other = CreateFileW((fs::Long(folder_ + L"\\" + data.cFileName) + L":Zone.Identifier").c_str(),
+                                   GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        const DWORD error = GetLastError();
+        if (other == INVALID_HANDLE_VALUE) {
+            if (streams_ && error != ERROR_FILE_NOT_FOUND) status = FromError(error);
+            continue;
+        }
+        std::string zone;
+        status = ReadStream(other, zone);
+        CloseHandle(other);
+        if (status == Status::Ok && ZoneId(zone) > ZoneId(zone_)) zone_ = zone;
+    } while (status == Status::Ok && FindNextFileW(find, &data));
+    FindClose(find);
+    return status;
+}
+
+Status Destination::Prepare(void* source) {
     folder_ = archive_.substr(0, archive_.find_last_of(L'\\'));
     // La cartella dell'archivio e' scelta dall'utente: qui i reparse point sono legittimi.
     parent_ = CreateFileW(fs::Long(folder_ + L"\\").c_str(), fs::kDirAccess, FILE_SHARE_READ | FILE_SHARE_WRITE,
                           nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (parent_ == INVALID_HANDLE_VALUE) { parent_ = nullptr; return FromLastError(); }
+    const DWORD opened = GetLastError();
+    if (parent_ == INVALID_HANDLE_VALUE) { parent_ = nullptr; return FromError(opened); }
 
     DWORD flags = 0;
     wchar_t filesystem[16]{};
     streams_ = GetVolumeInformationByHandleW(parent_, nullptr, 0, nullptr, nullptr, &flags, filesystem, 16) &&
                (flags & FILE_NAMED_STREAMS);
-    // Il recupero si fida degli identificativi dei file, stabili solo su NTFS e ReFS.
-    if (!journalDir_.empty() && wcscmp(filesystem, L"NTFS") != 0 && wcscmp(filesystem, L"ReFS") != 0) {
+    // Recupero e controllo prima della pubblicazione si fidano degli identificativi: solo NTFS e ReFS.
+    stable_ = wcscmp(filesystem, L"NTFS") == 0 || wcscmp(filesystem, L"ReFS") == 0;
+    if (!journalDir_.empty() && !stable_) {
         journalDir_.clear();
         warnings_.push_back(L"recupero-non-disponibile");
     }
 
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(fs::Long(archive_).c_str(), GetFileExInfoStandard, &data)) return Status::IoError;
-    input_ = (std::uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-
-    HANDLE zone = CreateFileW((fs::Long(archive_) + L":Zone.Identifier").c_str(), GENERIC_READ, FILE_SHARE_READ,
-                              nullptr, OPEN_EXISTING, 0, nullptr);
-    if (zone != INVALID_HANDLE_VALUE) {
-        char buffer[4096];
-        DWORD got = 0;
-        const BOOL ok = ReadFile(zone, buffer, sizeof(buffer), &got, nullptr);
-        CloseHandle(zone);
-        if (!ok) return Status::IoError;  // non si perde il marchio in silenzio
-        zone_.assign(buffer, got);
+    LARGE_INTEGER size{};
+    if (source) {
+        if (!GetFileSizeEx(source, &size)) return FromLastError();
+        input_ = static_cast<std::uint64_t>(size.QuadPart);
     } else {
-        const DWORD error = GetLastError();
-        if (streams_ && error != ERROR_FILE_NOT_FOUND) return Status::IoError;
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (!GetFileAttributesExW(fs::Long(archive_).c_str(), GetFileExInfoStandard, &data)) return FromLastError();
+        input_ = (std::uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
     }
+    const Status origin = ReadOrigin(source);
+    if (origin != Status::Ok) return origin;
     if (!zone_.empty() && !streams_) warnings_.push_back(L"motw-non-supportato");
 
     const Status space = CheckFreeSpace(0);
@@ -187,7 +255,8 @@ Status Destination::Begin(const Entry& entry) {
         if (status != fs::kCollision && status != fs::kIsDirectory) break;
     }
     if (current != staging_) CloseHandle(current);
-    return FromNt(status) == Status::UnsafeEntry ? Status::IoError : FromNt(status);
+    // Nomi tutti occupati: una collisione, non una violazione.
+    return status == fs::kCollision || status == fs::kIsDirectory ? Status::IoError : FromNt(status);
 }
 
 Status Destination::Write(const void* data, std::size_t size) {
@@ -238,8 +307,31 @@ Status Destination::End() {
     return marked;
 }
 
+// Ogni oggetto nella cartella di appoggio deve essere stato creato da questa estrazione.
+bool Destination::OnlyOwned(void* directory, int depth) const {
+    std::vector<std::wstring> names;
+    if (depth > 130 || !fs::List(directory, names)) return false;
+    for (const auto& name : names) {
+        HANDLE child = nullptr;
+        if (fs::OpenAt(directory, name, FILE_READ_ATTRIBUTES, FILE_OPEN, 0, child) < 0) return false;
+        fs::Id id;
+        bool ours = !fs::IsReparsePoint(child) && fs::Identity(child, id) && owned_.count(id);
+        const bool folder = ours && fs::IsDirectory(child);
+        CloseHandle(child);
+        if (folder) {
+            if (fs::OpenAt(directory, name, fs::kDirAccess, FILE_OPEN, FILE_DIRECTORY_FILE, child) < 0) return false;
+            fs::Id again;
+            ours = fs::Identity(child, again) && again == id && OnlyOwned(child, depth + 1);
+            CloseHandle(child);
+        }
+        if (!ours) return false;
+    }
+    return true;
+}
+
 Status Destination::Publish(std::wstring& result) {
     CloseFile();
+    if (stable_ && !OnlyOwned(staging_, 0)) return Status::UnsafeEntry;
     std::vector<std::wstring> top;
     if (!fs::List(staging_, top)) return Status::IoError;
 

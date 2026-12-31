@@ -14,6 +14,7 @@ namespace dz {
 struct JobInfo {
     Format format = Format::Unknown;
     bool describe = false;
+    bool diagnostics = false;   // chi chiama vuole le righe diagnostiche (non va al worker)
     Limits limits;
     std::wstring name;          // nome del file principale
     std::uint64_t handle = 0;   // handle in sola lettura, gia' duplicato nel worker

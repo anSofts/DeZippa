@@ -16,7 +16,9 @@ public:
         : archive_(archivePath), journalDir_(journalDir), limits_(limits), progress_(progress) {}
     ~Destination() override;  // se non pubblicata, elimina solo cio' che ha creato
 
-    Status Prepare();
+    // source: l'archivio gia' aperto da chi coordina (dimensione e marchio si leggono da li').
+    Status Prepare(void* source = nullptr);
+    std::uint64_t SkippedLinks() const { return links_; }
     void AddInput(std::uint64_t bytes) override { input_ += bytes; }
     Status Expect(std::uint64_t totalBytes) override;
     Status Begin(const Entry& entry) override;
@@ -31,6 +33,8 @@ private:
     Status CheckFreeSpace(std::uint64_t needed) const;
     Status MarkOfTheWeb(void* parent, const std::wstring& name);
     void Own(void* handle);
+    Status ReadOrigin(void* source);
+    bool OnlyOwned(void* directory, int depth) const;
     void CloseFile();
 
     std::wstring archive_, journalDir_, folder_, stagingName_;
@@ -46,6 +50,7 @@ private:
     std::optional<std::uint64_t> mtime_;
     std::string zone_;  // contenuto di Zone.Identifier dell'archivio
     bool streams_ = false;
+    bool stable_ = false;  // NTFS o ReFS: gli identificativi dei file non cambiano
     bool published_ = false;
     std::uint64_t input_ = 0, bytes_ = 0, entries_ = 0, links_ = 0, nextSpaceCheck_ = 0;
     std::vector<std::wstring> warnings_;

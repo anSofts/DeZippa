@@ -13,5 +13,8 @@ std::wstring Numbered(const std::wstring& name, int n, bool directory);
 std::wstring BaseName(const std::wstring& archive);
 // true se candidate puo' essere un volume dell'archivio main (stessa cartella, stessa serie).
 bool IsVolumeName(const std::wstring& main, const std::wstring& candidate);
+// Come mostrare un nome non fidato: i caratteri che riordinano o nascondono il testo diventano visibili
+// ([U+202E]) e un nome oltre limit perde la parte centrale, non l'estensione. Il percorso non cambia.
+std::wstring Display(const std::wstring& name, std::size_t limit = 80);
 
 }  // namespace dz::paths

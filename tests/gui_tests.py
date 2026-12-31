@@ -2,6 +2,8 @@
 messaggi Win32: durante la prova compaiono davvero sullo schermo."""
 import ctypes
 import os
+import tarfile
+import io
 import shutil
 import subprocess
 import time
@@ -321,6 +323,29 @@ def run(t):
     t.tool([t.SEVENZZ, "a", "-v1m", "v.7z", "dati.bin"], parts)
     _, first = prepare(t, "volume", parts / "v.7z.001")
     expect_error(t, "volume", first, 6, "is incomplete")
+
+    # Riuscita con qualcosa in meno: va detto, con il nome reso leggibile e senza inganni.
+    linked = base / "collegamenti.tar"
+    with tarfile.open(linked, "w") as tar:
+        info = tarfile.TarInfo("vero.txt")
+        info.size = 2
+        tar.addfile(info, io.BytesIO(b"ok"))
+        link = tarfile.TarInfo("finto")
+        link.type, link.linkname = tarfile.SYMTYPE, "vero.txt"
+        tar.addfile(link)
+    folder, archive = prepare(t, "collegamenti", linked)
+    disguised = folder / "foto\u202Egpj.tar"
+    archive.rename(disguised)
+    app = App(t, disguised)
+    box = app.wait("message")
+    shown = text(box, MESSAGE) if box else ""
+    if box:
+        user32.PostMessageW(box, WM_CLOSE, 0, 0)
+    result = app.finish()
+    t.check("gui-collegamenti-segnalati", result == 0 and "Links skipped for safety: 1." in shown
+            and (folder / "foto\u202Egpj" / "vero.txt").exists() is False and (folder / "vero.txt").exists(),
+            f"uscita={result} {shown!r}")
+    t.check("gui-nome-ingannevole-neutralizzato", "foto[U+202E]gpj.tar" in shown and "\u202E" not in shown, repr(shown))
 
     # Cartella in cui non si puo' creare nulla: l'archivio resta leggibile.
     folder, archive = prepare(t, "negato", small)

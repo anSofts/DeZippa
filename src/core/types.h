@@ -24,7 +24,15 @@ enum class Status {
     WorkerFailed,          // il processo di decodifica e' terminato o ha violato il protocollo
     IsolationUnavailable,  // non si puo' creare l'ambiente isolato: non si decodifica altrimenti
     AccessDenied,          // deciso solo dal processo principale: archivio o cartella non accessibili
+    DecoderUnavailable,    // 7z.dll assente, incompatibile o non caricabile
 };
+
+// Azzera anche la memoria oltre la lunghezza attuale (stringhe corte, stringhe svuotate da un move).
+inline void Wipe(std::wstring& text) {
+    text.resize(text.capacity());  // non rialloca
+    for (volatile wchar_t* p = text.data(), *end = p + text.size(); p != end; ++p) *p = 0;
+    text.clear();
+}
 
 enum class Format { Unknown, Zip, SevenZip, Rar4, Rar5, Tar, Gzip, Bzip2, Xz, Zstd };
 

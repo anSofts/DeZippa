@@ -79,6 +79,10 @@ else()
     target_link_libraries(DeZippaWorker PRIVATE dzdecode)
     dz_resources(DeZippaWorker "DeZippa decoder worker (isolated)")
 
+    add_executable(dz_unit_test tests/unit_test.cpp src/gui/associations.cpp)
+    target_include_directories(dz_unit_test PRIVATE src/gui)
+    target_link_libraries(dz_unit_test PRIVATE dzcore shell32 advapi32)
+
     add_executable(dz_reparse_test tests/reparse_test.cpp)
     target_link_libraries(dz_reparse_test PRIVATE dzcore)
 

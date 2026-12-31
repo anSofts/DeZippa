@@ -12,6 +12,7 @@ import socket
 import subprocess
 import tarfile
 import time
+import zipfile
 from ctypes import wintypes
 
 
@@ -57,7 +58,7 @@ def probe(t, verbose=False):
     t.check("isolamento-avvio", status == 0 and error == 0, f"status {status}, errore di avvio {error}")
     t.check("isolamento-appcontainer-senza-capability",
             "appcontainer=si" in info and "capability=0" in info, str(info[:3]))
-    expected = sum(len(v) for v in targets.values()) + 2 + 1 + 1 + 3 + 2 + 3 + 1
+    expected = sum(len(v) for v in targets.values()) + 2 + 1 + 1 + 3 + 2 + 3 + 1 + 1
     t.check("isolamento-nessun-permesso", not allowed and len(denied) == expected,
             f"{len(denied)}/{expected} negati; permessi: {allowed}")
 
@@ -74,7 +75,7 @@ def probe(t, verbose=False):
 
 
 # Esiti numerici di dz::Status usati qui.
-OK, UNSAFE, LIMIT, WORKER_FAILED, UNAVAILABLE = 0, 7, 8, 12, 13
+OK, CORRUPT, UNSAFE, LIMIT, WORKER_FAILED, UNAVAILABLE = 0, 5, 7, 8, 12, 13
 
 
 class Entry32(ctypes.Structure):
@@ -133,7 +134,8 @@ def hostile(t):
         "data-before-entry", "end-before-entry", "nested-entry", "data-on-directory", "empty-data",
         "oversized-data", "oversized-entry", "unknown-type", "parent-type", "truncated-entry", "bad-kind",
         "double-expect", "done-while-open", "forged-status", "half-then-exit", "half-then-hang", "silent",
-        "flood-volumes")}
+        "flood-volumes", "forged-cancel", "forged-access", "forged-diskfull")}
+    modes.update({"size-long": CORRUPT, "size-short": CORRUPT})
     modes.update({"escape": UNSAFE, "spin": LIMIT, "other-file": OK, "other-folder": OK})
     for mode, wanted in modes.items():
         folder = t.case("ostile-" + mode)
@@ -242,9 +244,75 @@ def split_ratio(t):
                 f"{r['status']}: {len(volumes)} volumi, rapporto totale {total:.0f}, sul primo {first:.0f}, soglia {ratio}")
 
 
+def decoder_and_permissions(t):
+    """DLL assente o non valida, e permessi che non si possono modificare."""
+    def app(label):
+        folder = t.fixture("app-" + label)
+        for name in ("dzproto.exe", "DeZippaWorker.exe", "7z.dll"):
+            shutil.copy(t.BIN / name, folder / name)
+        for runtime in t.BIN.glob("clang_rt.*.dll"):
+            shutil.copy(runtime, folder / runtime.name)
+        return folder
+
+    def attempt(label, folder):
+        target = t.case(label)
+        with zipfile.ZipFile(target / "a.zip", "w") as z:
+            z.writestr("ciao.txt", "ciao")
+        r = t.run(target / "a.zip", exe=folder / "dzproto.exe")
+        return r["status"], sorted(p.name for p in target.iterdir())
+
+    for label, content in (("dll-assente", None), ("dll-non-valida", b"MZ non e' una libreria")):
+        folder = app(label)
+        (folder / "7z.dll").unlink()
+        if content:
+            (folder / "7z.dll").write_bytes(content)
+        status, files = attempt(label, folder)
+        t.check(label, status == "decoder-unavailable" and files == ["a.zip"], f"{status} {files}")
+
+    # DACL che il proprietario non puo' cambiare (S-1-3-4 senza WRITE_DAC), con e senza l'accesso gia' concesso.
+    who = os.environ["USERDOMAIN"] + "\\" + os.environ["USERNAME"]
+    for label, extra, wanted in (("acl-non-modificabile", [], "isolation-unavailable"),
+                                 ("acl-gia-sufficiente", ["*S-1-15-2-1:(RX)"], "ok")):
+        folder = app(label)
+        for file in folder.iterdir():
+            grants = [f"{who}:(RX,D)", "*S-1-3-4:(RX,D)", *extra]
+            subprocess.run(["icacls", str(file), "/inheritance:r", "/grant:r", *grants], check=True,
+                           capture_output=True)
+
+        def acl():
+            return [subprocess.run(["icacls", str(f)], capture_output=True).stdout for f in sorted(folder.iterdir())]
+
+        before = acl()
+        status, files = attempt(label, folder)
+        expected = ["a.zip", "ciao.txt"] if wanted == "ok" else ["a.zip"]
+        t.check(label, status == wanted and files == expected and acl() == before,
+                f"{status} {files} permessi invariati={acl() == before}")
+        shutil.rmtree(folder)
+
+
+def simultaneous_launches(t):
+    """Avvii contemporanei del worker: la preparazione del profilo non deve disturbarsi."""
+    folder = t.case("avvii-contemporanei")
+    with zipfile.ZipFile(folder / "a.zip", "w") as z:
+        z.writestr("ciao.txt", "ciao")
+    command = [str(t.BIN / "dzproto.exe"), "--journal", str(t.WORK / "journal" / "contemporanei"), str(folder / "a.zip")]
+    failures = []
+    for _ in range(60):
+        running_ = [subprocess.Popen(command, stdout=subprocess.PIPE) for _ in range(4)]
+        for p in running_:
+            out = p.communicate(timeout=60)[0].decode()
+            if p.returncode:
+                failures.append(out.strip().replace("\r\n", " "))
+        for made in folder.glob("ciao*"):
+            made.unlink()
+    t.check("avvii-contemporanei", not failures, f"240 avvii, falliti {len(failures)}: {failures[:2]}")
+
+
 def run(t):
+    simultaneous_launches(t)
     probe(t)
     hostile(t)
+    decoder_and_permissions(t)
     lifecycle(t)
     split_ratio(t)
 

@@ -9,6 +9,7 @@
 
 #include "engine.h"
 #include "journal.h"
+#include "paths.h"
 
 namespace {
 
@@ -23,7 +24,8 @@ class StdinPassword final : public dz::PasswordProvider {
 public:
     explicit StdinPassword(bool enabled) {
         if (!enabled) return;
-        char line[512]{};
+        std::setvbuf(stdin, nullptr, _IONBF, 0);  // nessuna copia nel buffer della libreria
+        char line[4096]{};
         if (!std::fgets(line, sizeof(line), stdin)) return;
         std::string text(line);
         while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
@@ -31,10 +33,10 @@ public:
         value_.emplace(n, L'\0');
         MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), value_->data(), n);
         SecureZeroMemory(line, sizeof(line));
-        SecureZeroMemory(text.data(), text.size());
+        SecureZeroMemory(text.data(), text.capacity());
     }
     ~StdinPassword() override {
-        if (value_) SecureZeroMemory(value_->data(), value_->size() * sizeof(wchar_t));
+        if (value_) dz::Wipe(*value_);
     }
     std::optional<std::wstring> Password() override { return value_; }
 
@@ -46,7 +48,7 @@ const char* Name(dz::Status s) {
     static const char* names[] = {"ok", "cancelled", "unsupported", "password-required",
                                   "wrong-password-or-corrupt", "corrupt", "missing-volume", "unsafe-entry",
                                   "limit-exceeded", "io-error", "ratio-exceeded", "disk-full", "worker-failed",
-                                  "isolation-unavailable", "access-denied"};
+                                  "isolation-unavailable", "access-denied", "decoder-unavailable"};
     return names[static_cast<int>(s)];
 }
 
@@ -133,7 +135,7 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("worker-start-ms %.1f\n", outcome.worker.startMs);
     if (outcome.worker.launchError) std::printf("worker-launch-error %lu\n", outcome.worker.launchError);
 
-    for (const auto& w : outcome.warnings) std::printf("warning %s\n", Utf8(w).c_str());
+    for (const auto& w : outcome.warnings) std::printf("warning %s\n", Utf8(dz::paths::Display(w, 1024)).c_str());
     std::printf("status %s\n", Name(outcome.status));
     if (outcome.status == dz::Status::Ok) std::printf("output %s\n", Utf8(outcome.output).c_str());
     return static_cast<int>(outcome.status);

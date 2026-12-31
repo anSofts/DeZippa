@@ -42,6 +42,8 @@ BEGIN
     IDS_PROMPT          "Enter the password for “%1”."
     IDS_RETRY           "That password didn’t work. The archive may also be damaged."
     IDS_FAILED          "Couldn’t extract “%1”."
+    IDS_LINKS           "“%1” was extracted. Links skipped for safety: %2."
+    IDS_NO_MARK         "“%1” came from the Internet, but this drive can’t record that on the extracted files."
 
     // IDS_ERROR + dz::Status (2 = Unsupported, ...).
     1002                "This archive format isn’t supported."
@@ -57,4 +59,5 @@ BEGIN
     1012                "The extraction process stopped unexpectedly."
     1013                "DeZippa couldn’t start its secure extraction environment."
     1014                "Access was denied. Check your permissions for the archive and its folder."
+    1015                "DeZippa couldn’t load 7z.dll. Put a compatible 7z.dll next to DeZippa."
 END

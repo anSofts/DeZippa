@@ -5,6 +5,7 @@
 #include <sddl.h>
 #include <userenv.h>
 
+#include <memory>
 #include <vector>
 
 #include "fs.h"
@@ -91,35 +92,75 @@ bool Seal(std::wstring name, SE_OBJECT_TYPE type, PSID package) {
     return done;
 }
 
-// Lettura ed esecuzione sul singolo file, solo per il nostro AppContainer. Dove non si hanno i
-// diritti (Program Files) non serve: li' vale gia' il permesso predefinito dei pacchetti.
-void GrantRead(const std::wstring& path, PSID sid) {
+bool Grants(PACL acl, PSID sid) {
+    constexpr DWORD kNeeded = FILE_READ_DATA | FILE_EXECUTE;
+    for (DWORD i = 0; acl && i < acl->AceCount; ++i) {
+        ACCESS_ALLOWED_ACE* ace = nullptr;
+        if (GetAce(acl, i, reinterpret_cast<void**>(&ace)) && ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+            !(ace->Header.AceFlags & INHERIT_ONLY_ACE) && EqualSid(&ace->SidStart, sid) &&
+            ((ace->Mask & kNeeded) == kNeeded || (ace->Mask & GENERIC_ALL)))
+            return true;
+    }
+    return false;
+}
+
+// Lettura ed esecuzione sul singolo file, solo per il nostro AppContainer. Se il permesso c'e' gia'
+// (per esempio in Program Files, concesso a tutti i pacchetti) non si tocca nulla: false solo se
+// l'accesso non c'e' e non si puo' aggiungere.
+bool GrantRead(const std::wstring& path, PSID sid) {
     std::wstring name = fs::Long(path);
     PACL old = nullptr, merged = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (GetNamedSecurityInfoW(name.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &old, nullptr,
                               &descriptor) != ERROR_SUCCESS)
-        return;
-    bool present = false;
-    for (DWORD i = 0; old && i < old->AceCount; ++i) {
-        ACCESS_ALLOWED_ACE* ace = nullptr;
-        if (GetAce(old, i, reinterpret_cast<void**>(&ace)) && ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
-            EqualSid(&ace->SidStart, sid))
-            present = true;
+        return false;
+    bool granted = Grants(old, sid);
+    PSID packages = nullptr;  // ALL APPLICATION PACKAGES
+    if (!granted && ConvertStringSidToSidW(L"S-1-15-2-1", &packages)) {
+        granted = Grants(old, packages);
+        LocalFree(packages);
     }
-    if (!present) {
+    if (!granted) {
         EXPLICIT_ACCESSW access{};
         access.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
         access.grfAccessMode = GRANT_ACCESS;
         access.grfInheritance = NO_INHERITANCE;
         access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
         access.Trustee.ptstrName = static_cast<LPWSTR>(sid);
-        if (SetEntriesInAclW(1, &access, old, &merged) == ERROR_SUCCESS)
-            SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, merged,
-                                  nullptr);
+        granted = SetEntriesInAclW(1, &access, old, &merged) == ERROR_SUCCESS &&
+                  SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                                        merged, nullptr) == ERROR_SUCCESS;
     }
     if (merged) LocalFree(merged);
     LocalFree(descriptor);
+    return granted;
+}
+
+// Profilo e permessi si preparano un processo alla volta: avvii contemporanei si disturbano e Windows
+// risponde "accesso negato" o errori generici.
+class LaunchLock {
+public:
+    LaunchLock() : mutex_(CreateMutexW(nullptr, FALSE, L"Local\\anSofts.DeZippa.Launch")) {
+        if (!mutex_) return;
+        const DWORD wait = WaitForSingleObject(mutex_, 30'000);
+        held_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
+    }
+    ~LaunchLock() {
+        if (held_) ReleaseMutex(mutex_);
+        if (mutex_) CloseHandle(mutex_);
+    }
+    bool Held() const { return held_; }
+
+private:
+    HANDLE mutex_;
+    bool held_ = false;
+};
+
+bool KeyExists(const std::wstring& path) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, READ_CONTROL, &key) != ERROR_SUCCESS) return false;
+    RegCloseKey(key);
+    return true;
 }
 
 bool MakeJob(std::uint64_t memoryBytes, std::uint64_t cpuSeconds, HANDLE& job) {
@@ -160,25 +201,37 @@ bool LaunchWorker(const std::wstring& exe, std::uint64_t memoryBytes, std::uint6
         error = code;
         return false;
     };
+    auto lock = std::make_unique<LaunchLock>();
+    if (!lock->Held()) return fail(ERROR_TIMEOUT);
     Sid sid;
-    HRESULT profile = CreateAppContainerProfile(kContainerName, L"DeZippa decoder worker",
-                                                L"Isolated archive decoder", nullptr, 0, &sid.value);
-    if (profile == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
-        profile = DeriveAppContainerSidFromAppContainerName(kContainerName, &sid.value);
+    HRESULT profile = DeriveAppContainerSidFromAppContainerName(kContainerName, &sid.value);
     if (FAILED(profile)) return fail(static_cast<DWORD>(profile));
-    const std::wstring profileFolder = ProfileFolder(sid.value);
+    std::wstring profileFolder = ProfileFolder(sid.value);
+    const std::wstring storageKey = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\"
+                                 L"AppContainer\\Storage\\" + LowerName();
+    // Si crea solo se manca: al primo uso, o dopo che qualcuno l'ha rimosso.
+    if (profileFolder.empty() || GetFileAttributesW(profileFolder.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        !KeyExists(storageKey)) {
+        PSID created = nullptr;
+        profile = CreateAppContainerProfile(kContainerName, L"DeZippa decoder worker", L"Isolated archive decoder",
+                                            nullptr, 0, &created);
+        if (created) FreeSid(created);
+        if (FAILED(profile) && profile != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
+            return fail(static_cast<DWORD>(profile));
+        profileFolder = ProfileFolder(sid.value);
+    }
     if (profileFolder.empty()) return fail(ERROR_PATH_NOT_FOUND);
     // Senza queste chiusure non si avvia: meglio non estrarre che isolare a meta'.
-    const std::wstring storage_key = L"CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\"
-                                     L"CurrentVersion\\AppContainer\\Storage\\" + LowerName();
-    if (!Seal(profileFolder, SE_FILE_OBJECT, sid.value) || !Seal(storage_key, SE_REGISTRY_KEY, sid.value))
+    if (!Seal(profileFolder, SE_FILE_OBJECT, sid.value) || !Seal(L"CURRENT_USER\\" + storageKey, SE_REGISTRY_KEY, sid.value))
         return fail(ERROR_ACCESS_DENIED);
     const std::wstring folder = exe.substr(0, exe.find_last_of(L'\\') + 1);
-    GrantRead(exe, sid.value);
-    GrantRead(folder + L"7z.dll", sid.value);
+    if (GetFileAttributesW(fs::Long(exe).c_str()) == INVALID_FILE_ATTRIBUTES) return fail(ERROR_FILE_NOT_FOUND);
+    if (!GrantRead(exe, sid.value) || !GrantRead(folder + L"7z.dll", sid.value)) return fail(ERROR_ACCESS_DENIED);
 #ifdef __SANITIZE_ADDRESS__
-    GrantRead(folder + L"clang_rt.asan_dynamic-x86_64.dll", sid.value);
+    if (!GrantRead(folder + L"clang_rt.asan_dynamic-x86_64.dll", sid.value)) return fail(ERROR_ACCESS_DENIED);
 #endif
+
+    lock.reset();
 
     // Estremi del figlio ereditabili; quelli del padre no.
     Handle childRead, childWrite;

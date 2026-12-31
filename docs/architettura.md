@@ -32,7 +32,13 @@ Il processo principale non contiene l'adapter e non carica `7z.dll` (verificato 
 
 Le associazioni per utente sono descritte in [associazioni-windows.md](associazioni-windows.md). Di un RAR si accetta solo il primo volume.
 
-Codice di uscita: il valore di `dz::Status` (0 riuscito, 1 annullato), 64 senza argomenti. I collegamenti ignorati non producono messaggi.
+Codice di uscita: il valore di `dz::Status` (0 riuscito, 1 annullato), 64 senza argomenti.
+
+Dopo un'estrazione riuscita c'è un avviso solo in due casi: collegamenti presenti nell'archivio e non creati; archivio scaricato da Internet su un volume che non può conservare il marchio. Gli altri avvisi (recupero o registro non disponibili) sono diagnostici e restano alla sola CLI. Il recupero dei residui avviene **dopo** l'estrazione, perché una cartella di rete irraggiungibile annotata nel registro non ritardi l'apertura.
+
+**Proprietà dei dati tra i due thread** (documentata anche in `main.cpp`): percorso, nome ed eventi sono scritti prima di avviare il thread; l'avanzamento è atomico; password e richiesta di ripetizione passano attraverso gli eventi; esito e avvisi si leggono solo dopo `join`. Il punto di non ritorno è la pubblicazione: da lì annullare non ha effetto.
+
+**Nomi mostrati:** ogni testo che contiene il nome di un archivio passa da `paths::Display`; il percorso usato sul disco non cambia.
 
 ## Decoder Abstraction Layer (`src/core/types.h`)
 
@@ -59,7 +65,9 @@ Il worker si considera compromettibile. Requisito: [decisione 0002](decisioni/00
 | Ambiente | solo `SystemRoot` e la cartella del profilo (più `TEMP`/`TMP` aggiunte da Windows) |
 | Nessuna alternativa | se l'ambiente isolato non si può creare, non si estrae (`isolation-unavailable`) |
 
-Per caricare il proprio eseguibile e `7z.dll`, il padre aggiunge a quei due file un permesso di lettura ed esecuzione per il solo AppContainer (se la cartella è di sistema vale già quello predefinito).
+Per caricare il proprio eseguibile e `7z.dll`, il padre aggiunge a quei due file un permesso di lettura ed esecuzione per il solo AppContainer. Se il permesso c'è già (per il nostro SID o per tutti i pacchetti, come in `Program Files`) non tocca nulla; se non c'è e non si può aggiungere, non si estrae (`isolation-unavailable`).
+
+Se `7z.dll` manca, non è compatibile o non si carica, l'esito è `decoder-unavailable`. Nessun controllo di hash o firma a tempo di esecuzione: la DLL deve restare sostituibile (LGPL). La provenienza è fissata dal sorgente: `third_party/7zip.lock.json` (versione 26.07 e commit) e `third_party/7zip.sha256` (impronta di ogni file).
 
 ### Che cosa il worker può ancora fare
 

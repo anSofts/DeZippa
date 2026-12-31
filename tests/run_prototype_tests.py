@@ -415,10 +415,22 @@ def streaming_limits_and_robustness(payload):
     check(name, p.returncode == 0 and len(leftovers(folder)) == 1, f"exit {p.returncode}")
 
 
+def unit_tests():
+    """Prove in processo: protocollo, appoggio, marchio, nomi, volumi, associazioni."""
+    folder = WORK / "unit"
+    folder.mkdir()
+    p = subprocess.run([str(BIN / "dz_unit_test.exe"), str(folder)], capture_output=True, timeout=600)
+    lines = [x.split(" ", 1) for x in p.stdout.decode().splitlines() if x.startswith(("PASS ", "FAIL "))]
+    for outcome, name in lines:
+        check("unita-" + name, outcome == "PASS")
+    check("unita-completate", p.returncode == 0 and len(lines) >= 30, f"exit {p.returncode}, {len(lines)} prove")
+
+
 def main():
     if WORK.exists():
         shutil.rmtree("\\\\?\\" + str(WORK))  # ci sono percorsi oltre 260 caratteri
     WORK.mkdir(parents=True)
+    unit_tests()
     payload = make_payload()
     good_formats(payload)
     rar_formats(payload)

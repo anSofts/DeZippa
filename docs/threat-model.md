@@ -1,6 +1,6 @@
 # Threat model
 
-Aggiornato dopo il ciclo 2; in precedenza dopo il ciclo 1C (31/12/2026). Sostituisce il [documento 05](fase1/05-threat-model.md).
+Aggiornato dopo il ciclo 2B; in precedenza dopo il ciclo 2 e in precedenza dopo il ciclo 1C (31/12/2026). Sostituisce il [documento 05](fase1/05-threat-model.md).
 
 **Non fidato:** contenuto e nome dell'archivio, voci, metadati, volumi; **il processo worker**; il registro dei residui viene comunque convalidato. **Fidati:** sistema operativo, utente, processo principale e binari installati.
 
@@ -19,7 +19,10 @@ Aggiornato dopo il ciclo 2; in precedenza dopo il ciclo 1C (31/12/2026). Sostitu
 | Residui dopo arresto forzato | registro per estrazione, recupero al successivo avvio | suite; non provata l'interruzione di corrente |
 | Bombe di decompressione | limiti di byte e voci, rapporto di espansione, memoria, CPU | suite con soglie abbassate |
 | Disco pieno | controllo preventivo, riserva libera, controllo periodico, rollback | simulato con la riserva; **disco realmente pieno non provato** |
-| Perdita del Mark of the Web | copia su ogni file prima della pubblicazione | suite, NTFS |
+| Perdita del Mark of the Web | copia su ogni file prima della pubblicazione; letto per intero (oltre 64 KiB si rifiuta); tra i volumi vince la zona meno fidata | suite, NTFS |
+| Contenuto più lungo o più corto del dichiarato | confronto per voce nel padre | prove in processo e worker ostile |
+| Archivio sostituito durante l'estrazione | un solo handle, senza condivisione in scrittura o cancellazione, per riconoscimento, dimensione, marchio e decoder | revisione del codice |
+| Oggetti estranei inseriti nella cartella di appoggio | prima di pubblicare, su NTFS e ReFS, ogni oggetto deve essere stato creato da questa estrazione | prove in processo; resta la finestra tra controllo e rinomina |
 
 ## Worker compromesso (difetto nel decoder)
 
@@ -32,17 +35,17 @@ Aggiornato dopo il ciclo 2; in precedenza dopo il ciclo 1C (31/12/2026). Sostitu
 | Agire sul processo principale | integrità e AppContainer | sonda: memoria, handle e terminazione negati |
 | Ricevere handle del padre | elenco esplicito di ereditarietà | sonda: nessun handle su file segreto |
 | Ottenere altri file | il padre concede solo volumi della serie, in sola lettura | sonda; fuzzing del protocollo |
-| Messaggi IPC malformati | macchina a stati e limiti | 18 comportamenti ostili; fuzzing del lettore |
+| Messaggi IPC malformati | macchina a stati e limiti | 23 comportamenti ostili; fuzzing del lettore |
 | Bloccare il padre | timeout di inattività, limite CPU, annullamento | suite |
-| Falsificare l'esito | esiti del padre non accettati | suite |
+| Falsificare l'esito | esiti del padre non accettati, annullamento compreso | ogni valore dell'enumerazione |
 
 ## Frontend e integrazione con la shell (ciclo 2)
 
 | Minaccia | Contromisura | Stato della verifica |
 |---|---|---|
 | Decoder nel processo con interfaccia | `DeZippa.exe` usa lo stesso `dzcore`: `7z.dll` solo nel worker | prova sui moduli caricati |
-| Nome di file usato come comando o formato | si passa tra virgolette; nei testi è solo sostituito a `%1` | percorsi Unicode e con spazi; non provati nomi con caratteri di controllo bidirezionali |
-| Nome ingannevole nelle finestre | nessuna | **aperto**: il nome dell'archivio è mostrato com'è |
+| Nome di file usato come comando o formato | si passa tra virgolette; nei testi è solo sostituito a `%1` | percorsi Unicode e con spazi; vedi riga seguente |
+| Nome ingannevole nelle finestre | controlli e caratteri di direzione mostrati come `[U+202E]`; nomi lunghi accorciati al centro | prove in processo, GUI, fuzzing; i caratteri simili tra alfabeti diversi restano |
 | Password nell'interfaccia | campo mascherato, buffer e campo azzerati, mai su disco o riga di comando | revisione del codice; la memoria interna del controllo Windows non è sotto il nostro controllo |
 | Un altro processo dello stesso utente che pilota le finestre | nessuna: può già leggere gli stessi file | accettato |
 | Sostituzione delle scelte dell'utente | si scrive solo in `OpenWithProgids` e chiavi proprie | confronto del registro prima e dopo |
@@ -65,6 +68,8 @@ Aggiornato dopo il ciclo 2; in precedenza dopo il ciclo 1C (31/12/2026). Sostitu
 - `7z.dll` si carica dalla cartella dell'applicazione senza verifica di firma (sostituibilità LGPL): chi può scrivere in quella cartella controlla il decoder, che resta però isolato.
 - Un worker che invia un byte ogni tanto non fa scattare il timeout: serve l'annullamento.
 - Il profilo AppContainer e i due permessi di lettura restano dopo l'uso; la rimozione spetterà al disinstallatore.
+- Un programma dello stesso utente può inserire o cambiare file nella cartella di appoggio tra il controllo e la pubblicazione, o modificare il contenuto di un file già scritto.
+- Un volume successivo che sia un collegamento fisico a un altro file dell'utente, preparato nella stessa cartella, viene letto dal decoder.
 - Un arresto tra la creazione di un file e la sua registrazione lo lascia sul disco: viene conservato, mai cancellato per errore.
 - Se la cartella di appoggio è sostituita prima che il suo identificativo sia registrato, il recupero la rimuove solo se vuota.
 - FAT32 ed exFAT: niente Mark of the Web e niente recupero automatico.

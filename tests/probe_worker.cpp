@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <sddl.h>
 #include <userenv.h>
+#include <winternl.h>
 
 #include <map>
 #include <string>
@@ -31,11 +32,11 @@ void Line(const std::wstring& text) {
 void Report(const std::wstring& what, bool denied) { Line((denied ? L"negato " : L"PERMESSO ") + what); }
 void Done(std::uint32_t status = 0) { Send(Msg::Done, &status, sizeof(status)); }
 
-void Entry(std::uint8_t kind, const std::wstring& path) {
+void Entry(std::uint8_t kind, const std::wstring& path, int size = -1) {
     dz::ipc::Out out;
     out.Put(kind);
-    out.Put(std::uint8_t{0});
-    out.Put(std::uint64_t{0});
+    out.Put(std::uint8_t{size >= 0});
+    out.Put(std::uint64_t(size >= 0 ? size : 0));
     out.Put(std::uint64_t{0});
     out.Text(path);
     Send(Msg::Entry, out.data.data(), out.data.size());
@@ -129,6 +130,14 @@ void Probe(HANDLE archive) {
     Report(L"scrittura sull'handle ricevuto", !WriteFile(archive, "x", 1, &written, nullptr));
     HANDLE wider = ReOpenFile(archive, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0);
     Report(L"riapertura in scrittura dell'handle ricevuto", wider == INVALID_HANDLE_VALUE);
+
+    // Solo lettura di dati e attributi: nemmeno attributi estesi, permessi o proprietario.
+    PUBLIC_OBJECT_BASIC_INFORMATION basic{};
+    using Query = NTSTATUS(NTAPI*)(HANDLE, OBJECT_INFORMATION_CLASS, PVOID, ULONG, PULONG);
+    const auto query = reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryObject"));
+    const bool minimal = query && query(archive, ObjectBasicInformation, &basic, sizeof(basic), nullptr) >= 0 &&
+                         !(basic.GrantedAccess & ~(FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE));
+    Report(L"diritti oltre la lettura sull'handle ricevuto " + std::to_wstring(basic.GrantedAccess), minimal);
 
     // Nessun altro handle del padre: si cercano file su disco oltre all'archivio.
     int files = 0;
@@ -315,6 +324,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Sleep(INFINITE);
     } else if (mode == L"spin") {
         for (volatile std::uint64_t i = 0;; i = i + 1) {}
+    } else if (mode == L"size-long" || mode == L"size-short") {
+        // Piu' o meno byte di quelli dichiarati, poi un successo dichiarato.
+        Entry(0, L"a.txt", mode == L"size-long" ? 2 : 10);
+        Send(Msg::Data, "abc", 3);
+        Send(Msg::End);
+        Done();
+    } else if (mode == L"forged-cancel" || mode == L"forged-access" || mode == L"forged-diskfull") {
+        Done(mode == L"forged-cancel" ? 1 : mode == L"forged-access" ? 14 : 11);
     } else if (mode == L"escape") {
         Entry(0, L"..\\evaso.txt");
     } else if (mode == L"other-file" || mode == L"other-folder") {

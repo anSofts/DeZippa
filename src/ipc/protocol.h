@@ -36,6 +36,14 @@ class PipeChannel final : public Channel {
 public:
     PipeChannel(HANDLE in, HANDLE out, std::atomic<ULONGLONG>* blockedSince = nullptr)
         : in_(in), out_(out), blockedSince_(blockedSince), incoming_(1 << 18) { outgoing_.reserve(1 << 18); }
+    ~PipeChannel() override {
+        SecureZeroMemory(incoming_.data(), incoming_.size());
+        SecureZeroMemory(outgoing_.data(), outgoing_.size());
+    }
+    // Cancella i byte gia' consegnati al chiamante: dopo aver letto una password.
+    void WipeReceived() {
+        SecureZeroMemory(incoming_.data(), begin_);
+    }
     bool Read(void* data, std::size_t size) override;
     bool Write(const void* data, std::size_t size) override;
     bool Flush() override;

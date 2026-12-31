@@ -5,23 +5,21 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 
 #include "associations.h"
 #include "engine.h"
 #include "journal.h"
+#include "paths.h"
 #include "resource.h"
 
 namespace {
 
 constexpr DWORD kShowAfterMs = 500;
 constexpr wchar_t kWindowMark[] = L"DeZippaProgress";
-
-void Wipe(std::wstring& text) {
-    if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
-    text.clear();
-}
 
 std::wstring Text(int id) {
     const wchar_t* data = nullptr;
@@ -37,21 +35,40 @@ std::wstring Text(int id, const std::wstring& argument) {
     return text;
 }
 
-// Stato di una estrazione, condiviso tra il thread che estrae e quello dell'interfaccia.
+// Evento Win32 che si chiude da se'.
+struct Event {
+    HANDLE handle;
+    explicit Event(bool manual) : handle(CreateEventW(nullptr, manual, FALSE, nullptr)) {}
+    Event(const Event&) = delete;
+    Event& operator=(const Event&) = delete;
+    ~Event() { if (handle) CloseHandle(handle); }
+    void Set() const { SetEvent(handle); }
+};
+
+// Stato di una estrazione. Chi puo' toccare che cosa:
+//  - path, name, cancel, ask, answered, done: scritti prima di avviare il thread, poi immutati;
+//  - progress: atomico, scritto da chi estrae e letto dall'interfaccia;
+//  - password: la scrive l'interfaccia prima di segnalare answered; la legge chi estrae dopo l'attesa;
+//  - retry: lo scrive chi estrae prima di segnalare ask; l'interfaccia lo legge dopo l'attesa;
+//  - status, skippedLinks, markMissing: di chi estrae; l'interfaccia li legge solo dopo join();
+//  - il resto: solo interfaccia.
 struct Job {
-    std::wstring path, name;
-    HANDLE cancel = nullptr, ask = nullptr, answered = nullptr;
+    std::wstring path, name;  // name e' la forma da mostrare, non quella sul disco
+    Event cancel{true}, ask{false}, answered{false}, done{true};
     dz::Progress progress;
-    std::optional<std::wstring> password;  // risposta dell'utente, azzerata appena consegnata
+    std::optional<std::wstring> password;
     bool retry = false;
     dz::Status status = dz::Status::Ok;
+    std::uint64_t skippedLinks = 0;
+    bool markMissing = false;
 
-    // Solo thread dell'interfaccia.
+    ~Job() { if (password) dz::Wipe(*password); }  // anche se nessuno l'ha letta
+
     HWND window = nullptr;
     HICON icon = nullptr;
     bool determinate = false, waiting = false;
 
-    bool Cancelled() const { return WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0; }
+    bool Cancelled() const { return WaitForSingleObject(cancel.handle, 0) == WAIT_OBJECT_0; }
 };
 
 class Prompt final : public dz::PasswordProvider {
@@ -60,12 +77,13 @@ public:
     bool asked = false;
     std::optional<std::wstring> Password() override {
         asked = true;
-        SetEvent(job_.ask);
-        const HANDLE events[2] = {job_.answered, job_.cancel};
+        job_.ask.Set();
+        const HANDLE events[2] = {job_.answered.handle, job_.cancel.handle};
         if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0 || !job_.password)
             return std::nullopt;
-        std::optional<std::wstring> value = std::move(job_.password);
-        if (job_.password) Wipe(*job_.password);
+        std::optional<std::wstring> value;
+        value.emplace(*job_.password);  // copia e azzeramento: un move lascerebbe i caratteri brevi
+        dz::Wipe(*job_.password);
         job_.password.reset();
         return value;
     }
@@ -74,21 +92,32 @@ private:
     Job& job_;
 };
 
-void Run(Job& job) {
-    const std::wstring journal = dz::DefaultJournalDir();
-    dz::Recover(journal);
+void Extract(Job& job, const std::wstring& journal) {
     dz::Isolation isolation;
     isolation.workerPath = dz::DefaultWorkerPath();
-    isolation.cancel = job.cancel;
+    isolation.cancel = job.cancel.handle;
     const dz::Limits limits = dz::DefaultLimits();
     for (;;) {
         Prompt prompt(job);
         job.progress.done = 0;
         job.progress.total = 0;
-        job.status = dz::Extract(job.path, &prompt, limits, journal, isolation, &job.progress).status;
+        const dz::Outcome outcome = dz::Extract(job.path, &prompt, limits, journal, isolation, &job.progress);
+        job.status = outcome.status;
+        job.skippedLinks = outcome.skippedLinks;
+        job.markMissing = std::find(outcome.warnings.begin(), outcome.warnings.end(), L"motw-non-supportato") !=
+                          outcome.warnings.end();
         // Password errata: il tentativo e' gia' annullato per intero, si richiede di nuovo.
         if (job.status != dz::Status::WrongPasswordOrCorrupt || !prompt.asked || job.Cancelled()) return;
         job.retry = true;
+    }
+}
+
+void Run(Job& job) {
+    const std::wstring journal = dz::DefaultJournalDir();
+    try {
+        Extract(job, journal);
+    } catch (...) {
+        job.status = dz::Status::LimitExceeded;  // memoria o risorse esaurite
     }
 }
 
@@ -147,7 +176,7 @@ INT_PTR CALLBACK ProgressProc(HWND window, UINT message, WPARAM wparam, LPARAM l
             return FALSE;  // il ridimensionamento lo fa il gestore dei dialoghi
         case WM_COMMAND:
             if (LOWORD(wparam) != IDCANCEL) return FALSE;
-            SetEvent(job->cancel);
+            job->cancel.Set();
             EnableWindow(GetDlgItem(window, IDCANCEL), FALSE);
             Refresh(window, *job);
             return TRUE;
@@ -209,8 +238,8 @@ INT_PTR CALLBACK PasswordProc(HWND window, UINT message, WPARAM wparam, LPARAM l
                 const int length = GetWindowTextLengthW(GetDlgItem(window, IDC_EDIT));
                 std::wstring value(length + 1, L'\0');
                 value.resize(GetDlgItemTextW(window, IDC_EDIT, value.data(), length + 1));
-                job->password = value;
-                Wipe(value);
+                job->password.emplace(value);
+                dz::Wipe(value);
             }
             SetDlgItemTextW(window, IDC_EDIT, L"");
             EndDialog(window, id);
@@ -222,32 +251,26 @@ INT_PTR CALLBACK PasswordProc(HWND window, UINT message, WPARAM wparam, LPARAM l
 }
 
 void AskPassword(Job& job) {
-    job.waiting = true;
-    const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_PASSWORD), job.window,
-                                           PasswordProc, reinterpret_cast<LPARAM>(&job));
-    job.waiting = false;
-    if (answer != IDOK) SetEvent(job.cancel);  // rinunciare e' annullare, non un errore
-    SetEvent(job.answered);
+    if (!job.Cancelled()) {
+        job.waiting = true;
+        const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_PASSWORD), job.window,
+                                               PasswordProc, reinterpret_cast<LPARAM>(&job));
+        job.waiting = false;
+        // Rinunciare e' annullare. Se la finestra non si e' potuta creare, resta "serve una password".
+        if (answer == IDCANCEL) job.cancel.Set();
+    }
+    job.answered.Set();
 }
 
-dz::Status ExtractOne(const std::wstring& argument) {
-    Job job;
-    wchar_t full[32768];
-    const DWORD length = GetFullPathNameW(argument.c_str(), 32768, full, nullptr);
-    job.path = length && length < 32768 ? std::wstring(full, length) : argument;
-    job.name = job.path.substr(job.path.find_last_of(L'\\') + 1);
-    job.cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    job.ask = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    job.answered = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+void Notice(const std::wstring& text, UINT icon) {
+    MessageBoxW(nullptr, text.c_str(), L"DeZippa", MB_OK | icon | MB_SETFOREGROUND);
+}
 
+// Finestra di avanzamento e richieste, finche' il thread non ha finito. false: non si puo' attendere.
+bool Pump(Job& job) {
     const ULONGLONG started = GetTickCount64();
-    std::thread thread([&job, done] {
-        Run(job);
-        SetEvent(done);
-    });
     bool shown = false;
-    const HANDLE events[2] = {done, job.ask};
+    const HANDLE events[2] = {job.done.handle, job.ask.handle};
     for (;;) {
         DWORD wait = INFINITE;
         if (!shown) {
@@ -255,7 +278,8 @@ dz::Status ExtractOne(const std::wstring& argument) {
             wait = elapsed >= kShowAfterMs ? 0 : static_cast<DWORD>(kShowAfterMs - elapsed);
         }
         const DWORD result = MsgWaitForMultipleObjects(2, events, FALSE, wait, QS_ALLINPUT);
-        if (result == WAIT_OBJECT_0) break;
+        if (result == WAIT_OBJECT_0) return true;
+        if (result == WAIT_FAILED) return false;
         if (result == WAIT_OBJECT_0 + 1) {
             AskPassword(job);
             continue;
@@ -271,21 +295,57 @@ dz::Status ExtractOne(const std::wstring& argument) {
             ShowProgress(job);
         }
     }
+}
+
+dz::Status ExtractOne(const std::wstring& argument) {
+    Job job;
+    wchar_t full[32768];
+    const DWORD length = GetFullPathNameW(argument.c_str(), 32768, full, nullptr);
+    job.path = length && length < 32768 ? std::wstring(full, length) : argument;
+    job.name = dz::paths::Display(job.path.substr(job.path.find_last_of(L'\\') + 1));
+    std::thread thread;
+    if (job.cancel.handle && job.ask.handle && job.answered.handle && job.done.handle) {
+        try {
+            thread = std::thread([&job] {
+                Run(job);
+                job.done.Set();
+            });
+        } catch (const std::system_error&) {
+        }
+    }
+    if (!thread.joinable()) {
+        Notice(Text(IDS_FAILED, job.name) + L"\n\n" + Text(IDS_ERROR + static_cast<int>(dz::Status::LimitExceeded)),
+               MB_ICONWARNING);
+        return dz::Status::LimitExceeded;
+    }
+    if (!Pump(job)) job.cancel.Set();
     thread.join();
     if (job.window) {
         RemovePropW(job.window, kWindowMark);
         DestroyWindow(job.window);
+        job.window = nullptr;
     }
     if (job.icon) DestroyIcon(job.icon);
-    const bool cancelled = job.status == dz::Status::Cancelled || (job.status != dz::Status::Ok && job.Cancelled());
-    for (HANDLE h : {job.cancel, job.ask, job.answered, done}) CloseHandle(h);
-    if (cancelled) return dz::Status::Cancelled;  // voluto: nessun messaggio
 
+    const bool cancelled = job.status == dz::Status::Cancelled || (job.status != dz::Status::Ok && job.Cancelled());
+    if (cancelled) return dz::Status::Cancelled;  // voluto: nessun messaggio
     if (job.status != dz::Status::Ok) {
-        const std::wstring text = Text(IDS_FAILED, job.name) + L"\n\n" +
-                                  Text(IDS_ERROR + static_cast<int>(job.status));
-        MessageBoxW(nullptr, text.c_str(), L"DeZippa", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+        Notice(Text(IDS_FAILED, job.name) + L"\n\n" + Text(IDS_ERROR + static_cast<int>(job.status)), MB_ICONWARNING);
+    } else if (job.skippedLinks || job.markMissing) {
+        // Riuscita, ma il risultato non e' quello che ci si aspetta: va detto.
+        std::wstring text;
+        if (job.skippedLinks) {
+            text = Text(IDS_LINKS);
+            const auto at = text.find(L"%2");
+            if (at != std::wstring::npos) text.replace(at, 2, std::to_wstring(job.skippedLinks));
+            const auto name = text.find(L"%1");
+            if (name != std::wstring::npos) text.replace(name, 2, job.name);
+        }
+        if (job.markMissing) text += (text.empty() ? L"" : L"\n\n") + Text(IDS_NO_MARK, job.name);
+        Notice(text, MB_ICONINFORMATION);
     }
+    // Dopo l'estrazione e senza finestre: una cartella di rete irraggiungibile non deve far attendere.
+    dz::Recover(dz::DefaultJournalDir());
     return job.status;
 }
 
@@ -304,10 +364,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--register") {
         wchar_t exe[32768];
         const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
-        result = n && n < 32768 && dz::assoc::Register(std::wstring(exe, n)) ? 0 : 1;
+        // 0 riuscita, 1 fallita e ripristinata, 2 ripristino incompleto.
+        result = n && n < 32768 ? static_cast<int>(dz::assoc::Register(std::wstring(exe, n))) : 1;
         argc = 0;
     } else if (argc == 2 && std::wstring_view(argv[1]) == L"--unregister") {
-        result = dz::assoc::Unregister() ? 0 : 1;
+        result = static_cast<int>(dz::assoc::Unregister());
         argc = 0;
     }
     for (int i = 1; i < argc; ++i) {

@@ -10,10 +10,14 @@
 namespace dz {
 namespace {
 
+// Condivisione in sola lettura: finche' resta aperto, il file non si puo' scrivere, rinominare o sostituire.
 struct File {
     HANDLE h;
+    DWORD error = 0;
     explicit File(const std::wstring& path)
-        : h(CreateFileW(fs::Long(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)) {}
+        : h(CreateFileW(fs::Long(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)) {
+        if (h == INVALID_HANDLE_VALUE) error = GetLastError();
+    }
     ~File() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
 };
 
@@ -49,43 +53,55 @@ std::wstring DefaultJournalDir() {
     return n && n < 32768 ? std::wstring(local) + L"\\Dezippa\\journal" : std::wstring();
 }
 
-Format Detect(const std::wstring& path) {
-    File file(path);
-    if (file.h == INVALID_HANDLE_VALUE) return Format::Unknown;
+namespace {
+
+Format DetectOpen(HANDLE file, const std::wstring& path) {
     unsigned char head[512]{};
     DWORD got = 0;
-    if (!ReadFile(file.h, head, sizeof(head), &got, nullptr)) return Format::Unknown;
+    LARGE_INTEGER start{};
+    if (!SetFilePointerEx(file, start, nullptr, FILE_BEGIN) || !ReadFile(file, head, sizeof(head), &got, nullptr))
+        return Format::Unknown;
     const Format format = DetectBytes(head, got);
     // ZIP con dati in testa o diviso in .z01/.zip: la firma non e' all'inizio, il catalogo in coda si'.
     if (format == Format::Unknown && path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".zip") == 0 &&
-        HasZipTrailer(file.h))
+        HasZipTrailer(file))
         return Format::Zip;
     return format;
+}
+
+}  // namespace
+
+Format Detect(const std::wstring& path) {
+    File file(path);
+    return file.h == INVALID_HANDLE_VALUE ? Format::Unknown : DetectOpen(file.h, path);
 }
 
 Outcome Extract(const std::wstring& archivePath, PasswordProvider* passwords, const Limits& limits,
                 const std::wstring& journalDir, const Isolation& isolation, Progress* progress) {
     Outcome outcome;
-    // Un archivio che non si apre non e' un formato sconosciuto.
-    if (const File probe(archivePath); probe.h == INVALID_HANDLE_VALUE) {
-        outcome.status = GetLastError() == ERROR_ACCESS_DENIED ? Status::AccessDenied : Status::IoError;
+    // Un solo oggetto per tutta l'estrazione: riconoscimento, dimensione, marchio e decoder vedono lo stesso.
+    const File source(archivePath);
+    if (source.h == INVALID_HANDLE_VALUE) {
+        outcome.status = source.error == ERROR_ACCESS_DENIED ? Status::AccessDenied : Status::IoError;
         return outcome;
     }
-    const Format format = Detect(archivePath);
+    const Format format = DetectOpen(source.h, archivePath);
     if (format == Format::Unknown) {
         outcome.status = Status::Unsupported;
         return outcome;
     }
 
     Destination destination(archivePath, limits, journalDir, progress);
-    Status status = destination.Prepare();
+    Status status = destination.Prepare(source.h);
     if (status == Status::Ok)
-        status = DecodeIsolated(isolation, archivePath, format, passwords, limits, destination, outcome.worker);
+        status = DecodeIsolated(isolation, archivePath, format, passwords, limits, destination, outcome.worker,
+                                nullptr, source.h);
     if (status == Status::Ok && isolation.cancel && WaitForSingleObject(isolation.cancel, 0) == WAIT_OBJECT_0)
         status = Status::Cancelled;
-    if (status == Status::Ok) status = destination.Publish(outcome.output);
+    if (status == Status::Ok) status = destination.Publish(outcome.output);  // oltre, annullare non ha effetto
     outcome.status = status;
     outcome.warnings = destination.Warnings();
+    outcome.skippedLinks = destination.SkippedLinks();
     return outcome;
 }
 

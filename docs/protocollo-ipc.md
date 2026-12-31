@@ -37,12 +37,17 @@ Hello ──► (invia Job) ──► { Expect? Entry [Data*] End }* ──► D
 Violazione = estrazione annullata (`worker-failed`), worker terminato. In particolare:
 
 - `Data` solo dentro una voce di tipo file, mai vuoto; `End` solo a voce aperta; niente voci annidate;
+- `Line` solo se chi chiama ha chiesto le righe diagnostiche;
 - `Expect` al massimo una volta e prima della prima voce;
-- `Done` con esito `ok` solo senza voci aperte; gli esiti che spettano al padre (percorso pericoloso, disco pieno, annullamento) non sono accettati dal worker;
+- `Done` con esito `ok` solo senza voci aperte; dal worker si accettano solo: ok, formato non supportato, password richiesta, password errata o dati danneggiati, archivio danneggiato, volume mancante, limite superato, errore di lettura o scrittura, rapporto superato, decoder non disponibile. Annullamento, percorso pericoloso, disco pieno, accesso negato, errore del worker e isolamento li decide solo il padre;
 - tipi sconosciuti o riservati al padre, lunghezze errate o dati in eccesso;
 - tetti: voci (`maxEntries`), richieste di volume (10.000), richieste di password (`maxEntries` + 16), righe diagnostiche (1.000).
 
-Percorsi, dimensioni, rapporto di espansione e spazio libero sono poi controllati da `Destination`, come prima dell'isolamento.
+### Dimensioni delle voci
+
+Se una voce di tipo file dichiara la dimensione, il padre conta i byte ricevuti: uno in più, oppure `End` prima di averli tutti, annulla l'estrazione (`corrupt`). Se la dimensione non è indicata (gzip, xz e simili) non c'è confronto. Le dimensioni dichiarate da cartelle e collegamenti non si usano. La coerenza delle dimensioni **non** prova che il contenuto sia autentico.
+
+Percorsi, dimensioni totali, rapporto di espansione e spazio libero sono poi controllati da `Destination`, come prima dell'isolamento.
 
 ## Volumi
 
@@ -50,11 +55,13 @@ Il worker chiede un nome. Il padre lo accetta solo se appartiene alla serie dell
 
 ## Password
 
-Chiesta solo se il decoder ne ha bisogno. Passa sulla pipe, mai su riga di comando, ambiente, registro dei residui o log. I buffer del protocollo vengono azzerati; le copie interne di 7-Zip non sono controllabili.
+Chiesta solo se il decoder ne ha bisogno. Passa sulla pipe, mai su riga di comando, ambiente, registro dei residui o log. Si azzerano i buffer del protocollo nei due processi, le stringhe per intera capacità e, nella CLI, lo stdin non è bufferizzato; restano fuori controllo la memoria del controllo di modifica di Windows, la `BSTR` passata a 7-Zip e le copie interne di 7-Zip non sono controllabili.
 
 ## Annullamento, timeout, fine
 
 - Annullamento (Ctrl+C nella CLI): un thread di sorveglianza termina il Job; `Destination` annulla.
 - Silenzio: se il padre resta bloccato su una pipe oltre 120 s, il worker è terminato.
 - CPU: il Job termina il worker oltre 7.200 s di tempo utente.
+- Se non si riesce a sorvegliare il worker (evento o thread non creabili, attesa fallita) l'estrazione non parte, o il worker è terminato.
+- La preparazione del profilo AppContainer e dei permessi è serializzata tra processi: avvii contemporanei davano `accesso negato` sporadici.
 - Alla fine il padre chiude il canale; il worker esce. Se il padre muore, il Job (`KILL_ON_JOB_CLOSE`) termina il worker.

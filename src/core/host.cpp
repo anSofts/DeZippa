@@ -31,20 +31,44 @@ public:
     }
     const std::wstring& Main() const { return main_; }
 
-    // Duplica nel worker un handle di sola lettura.
-    bool Give(const std::wstring& name, HANDLE worker, std::uint64_t& handle, std::uint64_t& size) {
+    // Il file principale e' quello gia' aperto da chi coordina: nessuna seconda risoluzione del percorso.
+    bool Adopt(HANDLE source) {
+        File file;
+        LARGE_INTEGER size{};
+        if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &file.handle, 0, FALSE,
+                             DUPLICATE_SAME_ACCESS))
+            return false;
+        if (!GetFileSizeEx(file.handle, &size)) {
+            CloseHandle(file.handle);
+            return false;
+        }
+        file.size = static_cast<std::uint64_t>(size.QuadPart);
+        open_.emplace(main_, file);
+        return true;
+    }
+
+    // Duplica nel worker un handle di sola lettura. error: perche' non si e' potuto.
+    bool Give(const std::wstring& name, HANDLE worker, std::uint64_t& handle, std::uint64_t& size,
+              DWORD* error = nullptr) {
         if (!paths::IsVolumeName(main_, name)) return false;
         auto found = open_.find(name);
         if (found == open_.end()) {
             const bool isMain = _wcsicmp(name.c_str(), main_.c_str()) == 0;
             File file;
-            if (!Open(folder_ + name, isMain, file)) return false;
+            if (!Open(folder_ + name, isMain, file)) {
+                if (error) *error = GetLastError();
+                return false;
+            }
             found = open_.emplace(name, file).first;
             if (!isMain) sink_.AddInput(file.size);  // conta cio' che il padre ha davvero aperto
         }
         HANDLE copy = nullptr;
-        if (!DuplicateHandle(GetCurrentProcess(), found->second.handle, worker, &copy, FILE_GENERIC_READ, FALSE, 0))
+        // Lettura dei dati e degli attributi: al decoder non serve altro.
+        if (!DuplicateHandle(GetCurrentProcess(), found->second.handle, worker, &copy,
+                             FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FALSE, 0)) {
+            if (error) *error = GetLastError();
             return false;
+        }
         handle = reinterpret_cast<std::uint64_t>(copy);
         size = found->second.size;
         return true;
@@ -67,8 +91,16 @@ private:
                 return false;
             }
             if (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                // File cloud: si riapre seguendolo, e deve essere lo stesso oggetto appena controllato.
+                fs::Id first, second;
+                const bool same = Open(path, true, file) && fs::Identity(h, first) && fs::Identity(file.handle, second) &&
+                                  first == second;
                 CloseHandle(h);
-                return Open(path, true, file);
+                if (!same && file.handle) {
+                    CloseHandle(file.handle);
+                    file = {};
+                }
+                return same;
             }
         }
         LARGE_INTEGER size{};
@@ -89,9 +121,12 @@ private:
 class Watchdog {
 public:
     Watchdog(const WorkerProcess& worker, const Isolation& isolation)
-        : stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr)), thread_([this, &worker, &isolation] {
+        : stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
+        if (!stop_) return;
+        thread_ = std::thread([this, &worker, &isolation] {
               const HANDLE events[2] = {stop_, isolation.cancel};
-              while (WaitForMultipleObjects(isolation.cancel ? 2 : 1, events, FALSE, 100) == WAIT_TIMEOUT) {
+              DWORD result;
+              while ((result = WaitForMultipleObjects(isolation.cancel ? 2 : 1, events, FALSE, 100)) == WAIT_TIMEOUT) {
                   const ULONGLONG since = blockedSince;
                   if (since && GetTickCount64() - since > isolation.idleTimeoutMs) {
                       timedOut = true;
@@ -99,13 +134,19 @@ public:
                       return;
                   }
               }
-              if (isolation.cancel && WaitForSingleObject(isolation.cancel, 0) == WAIT_OBJECT_0) worker.Kill();
-          }) {}
+              // Se non si puo' sorvegliare, il worker non deve restare.
+              if (result == WAIT_FAILED ||
+                  (isolation.cancel && WaitForSingleObject(isolation.cancel, 0) == WAIT_OBJECT_0))
+                  worker.Kill();
+          });
+    }
     ~Watchdog() {
+        if (!stop_) return;
         SetEvent(stop_);
         thread_.join();
         CloseHandle(stop_);
     }
+    bool Active() const { return stop_ != nullptr; }
     std::atomic<ULONGLONG> blockedSince{0};
     std::atomic<bool> timedOut{false};
 
@@ -132,7 +173,7 @@ std::wstring DefaultWorkerPath() {
 
 Status DecodeIsolated(const Isolation& isolation, const std::wstring& path, Format format,
                       PasswordProvider* passwords, const Limits& limits, EntrySink& sink, WorkerStats& stats,
-                      std::vector<std::wstring>* lines) {
+                      std::vector<std::wstring>* lines, HANDLE source) {
     std::uint64_t memory = isolation.jobMemory ? isolation.jobMemory : limits.maxDecoderMemory + (512ull << 20);
 #ifdef __SANITIZE_ADDRESS__
     memory = 0;  // ASan riserva molta memoria per se'
@@ -140,6 +181,11 @@ Status DecodeIsolated(const Isolation& isolation, const std::wstring& path, Form
     LARGE_INTEGER frequency, started, now;
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&started);
+
+    const std::wstring dll = isolation.workerPath.substr(0, isolation.workerPath.find_last_of(L'\\') + 1) + L"7z.dll";
+    if (GetFileAttributesW(fs::Long(isolation.workerPath).c_str()) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(fs::Long(dll).c_str()) == INVALID_FILE_ATTRIBUTES)
+        return Status::DecoderUnavailable;
 
     WorkerProcess worker;
     if (!LaunchWorker(isolation.workerPath, memory, limits.maxCpuSeconds, worker, stats.launchError))
@@ -150,18 +196,22 @@ Status DecodeIsolated(const Isolation& isolation, const std::wstring& path, Form
     Volumes volumes(path, sink);
     JobInfo job;
     job.describe = describe;
+    job.diagnostics = lines != nullptr;
     job.format = format;
     job.limits = limits;
     if (!describe) {
         job.name = volumes.Main();
-        if (!volumes.Give(job.name, worker.process, job.handle, job.size))
-            return GetLastError() == ERROR_ACCESS_DENIED ? Status::AccessDenied : Status::IoError;
+        DWORD error = 0;
+        if ((source && !volumes.Adopt(source)) ||
+            !volumes.Give(job.name, worker.process, job.handle, job.size, &error))
+            return error == ERROR_ACCESS_DENIED ? Status::AccessDenied : Status::IoError;
     }
 
     Status status;
     bool timedOut = false;
     {
         Watchdog watchdog(worker, isolation);
+        if (!watchdog.Active()) return Status::IsolationUnavailable;
         ipc::PipeChannel channel(worker.read, worker.write, &watchdog.blockedSince);
         ServeContext context{describe ? static_cast<EntrySink&>(nothing) : sink};
         context.volume = [&](const std::wstring& name, std::uint64_t& handle, std::uint64_t& size) {

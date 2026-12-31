@@ -47,7 +47,7 @@ void RecoverOne(HANDLE file, Recovery& result) {
     std::size_t at = 4;
     std::wstring parent, staging;
     const bool valid = data.size() >= 4 && std::memcmp(data.data(), "DZJ1", 4) == 0 && ReadText(data, at, parent) &&
-                       ReadText(data, at, staging) && staging.rfind(L".dezippa-", 0) == 0 &&
+                       ReadText(data, at, staging) && staging.size() <= 255 && staging.rfind(L".dezippa-", 0) == 0 &&
                        staging.find_first_of(L"\\/:") == std::wstring::npos;
     if (!valid) { fs::Delete(file); return; }  // registro incompleto: nessun dato da toccare
 

@@ -18,13 +18,15 @@ std::wstring Long(const std::wstring& path) {
 
 NTSTATUS OpenAt(HANDLE root, const std::wstring& name, ACCESS_MASK access, ULONG disposition, ULONG options,
                 HANDLE& out, bool* created) {
+    out = nullptr;
+    // UNICODE_STRING conta i byte in 16 bit: oltre, si aprirebbe un nome diverso da quello convalidato.
+    if (name.size() > 32767) return static_cast<NTSTATUS>(0xC0000106L);  // STATUS_NAME_TOO_LONG
     UNICODE_STRING text;
     text.Buffer = const_cast<PWSTR>(name.data());
     text.Length = text.MaximumLength = static_cast<USHORT>(name.size() * sizeof(wchar_t));
     OBJECT_ATTRIBUTES attributes;
     InitializeObjectAttributes(&attributes, &text, OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, root, nullptr);
     IO_STATUS_BLOCK io{};
-    out = nullptr;
     const NTSTATUS status =
         NtCreateFile(&out, access | SYNCHRONIZE, &attributes, &io, nullptr, FILE_ATTRIBUTE_NORMAL,
                      FILE_SHARE_READ | FILE_SHARE_WRITE, disposition,
