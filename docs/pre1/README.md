@@ -41,7 +41,7 @@ La prova dell'installer vero è stata ripetuta sui pacchetti firmati, con lo ste
 
 ## Verifiche prima del tag (31/12/2026)
 
-`tests/release_tests.py` sulla build firmata installata. **Il tag `v0.1.0-pre1` non va ancora creato:** tre voci sono aperte.
+`tests/release_tests.py` sulla build firmata. **Il tag `v0.1.0-pre1` non va ancora creato:** resta aperto il doppio clic reale.
 
 | Voce richiesta | Stato | Come |
 |---|---|---|
@@ -50,10 +50,10 @@ La prova dell'installer vero è stata ripetuta sui pacchetti firmati, con lo ste
 | Crash del worker | **Verificato** | `DeZippaWorker.exe` terminato: messaggio, uscita 12 |
 | Nessun file parziale pubblicato | **Verificato** | annullamento, crash, programma ucciso; il residuo si recupera all'estrazione successiva |
 | Nessun processo residuo | **Verificato** | dopo ogni caso |
-| Installazione pulita, aggiornamento, disinstallazione, profilo AppContainer | **Parzialmente verificato** | prova breve sui pacchetti firmati (installazione, uno ZIP, aggiornamento, disinstallazione, profilo tolto); la prova completa non è ancora girata perché DeZippa è installato e in uso |
-| Associazioni reversibili | **Parzialmente verificato** | prove `assoc-*`; il confronto del registro prima e dopo l'installer è nella prova completa, non ancora eseguita |
-| Doppio clic reale da Explorer | **Non verificato** | serve una persona: la prova non è automatizzata. DeZippa risultava impostata come predefinita per `.zip`, `.7z`, `.rar`, `.gz`, `.tgz` |
+| Installazione pulita, aggiornamento, disinstallazione, profilo AppContainer | **Verificato** | prova completa sull'installer firmato, 21/21 (sha256 `4cc48598…3561`); aggiornamento con DeZippa aperto rifiutato (codice 2) e poi riuscito |
+| Associazioni reversibili | **Verificato** | registro confrontato prima dell'installazione e dopo la disinstallazione, nessuna differenza; le scelte di app predefinita non cambiano |
+| Doppio clic reale da Explorer | **Non verificato** | serve una persona: la prova non è automatizzata. La prova completa apre l'archivio tramite la shell, non con il mouse |
 
-Per chiudere: provare il doppio clic; disinstallare DeZippa; eseguire in un terminale `python -X utf8 tests\release_tests.py` (installa e disinstalla da sé).
+Per chiudere: reinstallare, poi provare il doppio clic. La prova completa (`python -X utf8 tests\release_tests.py` in un terminale) parte solo con DeZippa non installato.
 
-Non provati: finestre dell'installer, disinstallazione da Impostazioni con DeZippa scelta come predefinita, portable scompattato altrove. Restano aperte anche le voci delle [correzioni alla review](../fixes-2b/README.md).
+Disinstallando con DeZippa scelta come predefinita (in modo silenzioso) la scelta dell'utente in Windows resta, e torna valida reinstallando. Non provati: finestre dell'installer, disinstallazione da Impostazioni, portable scompattato altrove. Restano aperte anche le voci delle [correzioni alla review](../fixes-2b/README.md).
