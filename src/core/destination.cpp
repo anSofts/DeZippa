@@ -181,7 +181,9 @@ Status Destination::Prepare(void* source) {
 
 Status Destination::CheckFreeSpace(std::uint64_t needed) const {
     ULARGE_INTEGER available{};
-    if (!GetDiskFreeSpaceExW(fs::Long(folder_ + L"\\").c_str(), &available, nullptr, nullptr))
+    if (freeSpace)
+        available.QuadPart = freeSpace();
+    else if (!GetDiskFreeSpaceExW(fs::Long(folder_ + L"\\").c_str(), &available, nullptr, nullptr))
         return Status::Ok;  // non disponibile: restano gli errori di scrittura
     if (available.QuadPart < limits_.minFreeBytes || needed > available.QuadPart - limits_.minFreeBytes)
         return Status::DiskFull;

@@ -167,12 +167,18 @@ def resource_limits(t):
     t.expect_status("disco-pieno-prima", zipped, "disk-full", extra=("--min-free", str(free * 2)))
     t.expect_status("disco-pieno-dimensione-dichiarata", bomb / "b.7z", "disk-full",
                     extra=("--min-free", str(free - 50_000_000)))
-    big = t.fixture("disco-durante")
-    with gzip.open(big / "z.bin.gz", "wb", compresslevel=1) as g:  # flusso: dimensione non nota in anticipo
-        for _ in range(1500):
-            g.write(bytes(1_000_000))
-    free = shutil.disk_usage(t.WORK).free
-    t.expect_status("disco-pieno-durante", big / "z.bin.gz", "disk-full",
-                    extra=("--min-free", str(free - 500_000_000), "--max-ratio", "0"))
+    # Prova di integrazione sul disco vero, a richiesta (DZ_INTEGRATION=1): dipende dallo spazio libero del
+    # momento, che altri processi possono far variare. La stessa condizione e' provata in modo deterministico
+    # in unit_test.cpp (disco-pieno-durante-la-scrittura).
+    if os.environ.get("DZ_INTEGRATION"):
+        big = t.fixture("disco-durante")
+        with gzip.open(big / "z.bin.gz", "wb", compresslevel=1) as g:  # flusso: dimensione non nota in anticipo
+            for _ in range(1500):
+                g.write(bytes(1_000_000))
+        free = shutil.disk_usage(t.WORK).free
+        t.expect_status("integrazione-disco-pieno-durante", big / "z.bin.gz", "disk-full",
+                        extra=("--min-free", str(free - 500_000_000), "--max-ratio", "0"))
+    else:
+        print("NON ESEGUITA  integrazione-disco-pieno-durante: impostare DZ_INTEGRATION=1")
 
     t.expect_status("limite-voci", zipped, "limit-exceeded", extra=("--max-entries", "3"))

@@ -161,6 +161,19 @@ std::wstring Folder(const wchar_t* name) {
     return path;
 }
 
+bool Empty(const std::wstring& folder) {
+    WIN32_FIND_DATAW data;
+    const HANDLE find = FindFirstFileW((folder + L"\\*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return true;
+    bool empty = true;
+    do {
+        const std::wstring name = data.cFileName;
+        if (name != L"." && name != L"..") empty = false;
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return empty;
+}
+
 std::wstring Staging(const std::wstring& folder) {
     WIN32_FIND_DATAW data;
     HANDLE find = FindFirstFileW((folder + L"\\.dezippa-*").c_str(), &data);
@@ -195,6 +208,49 @@ void ForeignObject(const wchar_t* label, const char* name, bool nested) {
     Check(name, status == Status::UnsafeEntry && output.empty() && Read(kept) == "altrui" &&
                     GetFileAttributesW((folder + L"\\dentro").c_str()) == INVALID_FILE_ATTRIBUTES &&
                     GetFileAttributesW((folder + L"\\a").c_str()) == INVALID_FILE_ATTRIBUTES);
+}
+
+// Lo spazio libero cala mentre si scrive, senza toccare il disco vero: il controllo periodico (ogni 64 MiB)
+// deve fermare l'estrazione, e non deve restare nulla.
+void SpaceRunsOut() {
+    const dz::Limits limits;
+    const std::string block(1 << 20, 'x');
+    for (const bool runsOut : {true, false}) {
+        const std::wstring folder = Folder(runsOut ? L"spazio-calato" : L"spazio-sufficiente");
+        const std::wstring journal = folder + L"-registro";
+        Write(folder + L"\\a.zip", "PK");
+        std::uint64_t available = limits.minFreeBytes + (1ull << 30);
+        std::wstring output;
+        Status status;
+        std::size_t written = 0;
+        {
+            dz::Destination destination(folder + L"\\a.zip", limits, journal);
+            destination.freeSpace = [&] { return available; };
+            status = destination.Prepare();
+            dz::Entry entry;
+            entry.path = L"grande.bin";
+            if (status == Status::Ok) status = destination.Begin(entry);
+            while (status == Status::Ok && written < 70) {
+                status = destination.Write(block.data(), block.size());
+                if (status != Status::Ok) break;
+                // Dopo il primo controllo un altro programma consuma quasi tutto: resta la sola riserva.
+                if (++written == 1 && runsOut) available = limits.minFreeBytes;
+            }
+            if (status == Status::Ok) status = destination.End();
+            if (status == Status::Ok) status = destination.Publish(output);
+        }
+        const bool noStaging = Staging(folder).empty();
+        const bool noRecord = Empty(journal);
+        const bool published = GetFileAttributesW((folder + L"\\grande.bin").c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (runsOut) {
+            // 1 MiB prima del calo, poi fino alla soglia dei 64 MiB: il 65esimo blocco e' rifiutato.
+            Check("disco-pieno-durante-la-scrittura", status == Status::DiskFull && written == 64);
+            Check("disco-pieno-nulla-resta", noStaging && noRecord && !published && output.empty());
+        } else {
+            Check("spazio-sufficiente-si-pubblica",
+                  status == Status::Ok && written == 70 && noStaging && noRecord && published);
+        }
+    }
 }
 
 Status Extracted(const std::wstring& archive, std::wstring& output) {
@@ -792,6 +848,7 @@ int wmain(int argc, wchar_t** argv) {
     ForeignObject(L"estraneo", "staging-oggetto-estraneo", false);
     ForeignObject(L"estraneo-interno", "staging-oggetto-estraneo-interno", true);
     LateChanges();
+    SpaceRunsOut();
     MarkOfTheWeb();
     Names();
     DisplayNames();

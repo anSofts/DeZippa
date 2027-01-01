@@ -32,6 +32,8 @@ public:
 
     // Solo prove: chiamata tra il controllo della cartella di appoggio e la rinomina.
     std::function<void()> beforeRename;
+    // Solo prove: se presente, e' lo spazio libero al posto di quello letto dal disco.
+    std::function<std::uint64_t()> freeSpace;
 
 private:
     Status Check(std::uint64_t outputBytes) const;
