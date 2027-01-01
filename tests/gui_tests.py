@@ -384,6 +384,14 @@ def dialogs(t, big):
     problems, seen = ["finestra non comparsa"], []
     if dialog:
         problems, seen = layout_problems(dialog), accessibility(dialog)
+        # Ordine di tabulazione: campo, OK, Cancel, e di nuovo il campo.
+        user32.GetNextDlgTabItem.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.BOOL]
+        user32.GetNextDlgTabItem.restype = wintypes.HWND
+        order, control = [], user32.GetDlgItem(dialog, EDIT)
+        for _ in range(4):
+            order.append(user32.GetDlgCtrlID(control))
+            control = user32.GetNextDlgTabItem(dialog, control, False)
+        t.check("gui-tastiera-ordine-password", order == [EDIT, IDOK, IDCANCEL, EDIT], str(order))
         user32.PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0)
     app.finish()
     t.check("gui-disposizione-password", not problems, f"scala {scale}% {problems}")
