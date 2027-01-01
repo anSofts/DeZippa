@@ -29,28 +29,47 @@ Tutti riprodotti con una prova che falliva prima della correzione, salvo dove in
 
 ## Revisione di sicurezza delle modifiche
 
-- `setup.cpp`: nello spostare i file dell'utente non si sovrascrive né si cancella nulla e non si attraversano junction o collegamenti. La rimozione dell'attributo di sola lettura riguarda i soli nomi installati.
+- `setup.cpp`: i file si aprono, scrivono, spostano e cancellano relativamente a un handle della cartella che contiene quella di installazione, senza attraversare reparse point; nello spostare i file dell'utente non si sovrascrive né si cancella nulla.
 - `main.cpp` del setup: il disinstallatore si sposta in `%LOCALAPPDATA%\Programs`, cartella dell'utente, e si cancella con lo stesso `cmd.exe` di prima. Se il processo è terminato a metà la voce in «App installate» può restare senza disinstallatore: si recupera rieseguendo l'installer.
 - Non cambiati: nessuna scrittura di `UserChoice`, isolamento del worker, confinamento della scrittura.
-- Nessuna revisione indipendente. Restano i rischi del [threat model](../threat-model.md).
+- Restano i rischi del [threat model](../threat-model.md).
+
+## Rilievi dell'audit (DZ-020-005…008)
+
+Rilievi forniti dal responsabile del progetto a seguito di un audit esterno a questa implementazione. I primi tre sono stati **confermati** con prove che fallivano (11 sul codice `15bcbb2`, con il solo aggancio per far fallire il registro) e poi corretti.
+
+| Rilievo | Confermato | Correzione |
+|---|---|---|
+| 005 — finalizzazione | `.old` non spostabile: esito «riuscito» e versione precedente ripristinata al recupero successivo | la transazione del registro che conferma l'installazione segna `.old` come superata (`PreviousSuperseded`): non si ripristina più, si toglie appena possibile; finché è trattenuta un aggiornamento o una disinstallazione si fermano senza cambiare versione |
+| 006 — registro | dopo errore o interruzione i file tornavano indietro, i dati di «App installate» no | tutti i valori in un'unica transazione (KTM, come le associazioni), confermata per ultima |
+| 007 — reparse point | tramite giunzioni in `.new`, `.old`, `.trash`, nella cartella installata e in `licenses` si toccavano file esterni | operazioni relative a handle con `OBJ_DONT_REPARSE`; una cartella di installazione, `.new` o `.old` che è un collegamento viene rifiutata |
+| 008 — CI | azioni indicate per tag | fissate al commit: `checkout` `fbc6f39` (v5.1.0), `setup-python` `ece7cb0` (v6.3.0); le versioni a cui puntavano `v5` e `v6` |
+
+Limiti che restano:
+
+- La catena di cartelle **sopra** quella di installazione è considerata fidata e si risolve normalmente. Un programma dello stesso utente può comunque modificare l'installazione: non è un confine di sicurezza.
+- Il controllo «programma in uso» apre ancora i file per percorso, in sola verifica: non li modifica.
+- Chi aveva spostato la cartella di installazione con una giunzione ora riceve un rifiuto (codice 4).
+- Un collegamento messo dall'utente dove serve una cartella dell'installer (per esempio `.new\licenses`) fa fallire l'installazione finché non viene tolto.
+- L'installer 0.1.0-pre1 non conosce il segno di «superata»: eseguito sopra una versione con `.old` trattenuta, la ripristinerebbe.
+- Un processo terminato durante la finalizzazione lascia `.old` fino alla successiva installazione o disinstallazione.
 
 ## Comandi ed esiti
 
-Qualificazione finale sul codice `14d4fef`, con albero pulito.
+Validazione dopo i rilievi, sul codice `63679ad` (nessuna modifica ai file tracciati; nella cartella c'erano quattro archivi `.zip` non tracciati, non toccati).
 
 | Comando | Esito |
 |---|---|
-| `scripts\release.ps1` (build pulita, suite, pacchetti, verifica) | **355/355**, pacchetti verificati, codice 0 |
+| `scripts\release.ps1` (build pulita, suite, pacchetti, verifica di coerenza e versione) | **371/371**, pacchetti verificati, codice 0 |
 | `tests\release_tests.py` sull'installer 0.2.0-pre1 | 23/23, codice 0 |
-| `sanitize.ps1 -SkipFuzz -InstrumentDll` (AddressSanitizer, `7z.dll` strumentata) | **354/354**, codice 0, nessuna segnalazione |
-| Suite `--headless` senza WinRAR, come in CI (in locale) | 297/297, codice 0 |
+| `sanitize.ps1 -SkipFuzz -InstrumentDll` (AddressSanitizer, `7z.dll` strumentata) | **370/370**, codice 0, nessuna segnalazione |
+| Installer vero: 0.1.0-pre1 → 0.2.0-pre1, ripetizione, programma aperto, disinstallazione silenziosa | uscite 0, 0, 2, 2, 0; file dell'utente conservato; nessun residuo; scelte di Windows invariate |
 
-- **Da 353 a 355:** tre controlli nuovi sullo spazio che si esaurisce, uno in meno (`disco-pieno-durante`, ora prova di integrazione).
+- **Da 355 a 371:** 16 controlli nuovi dell'installer (3 versione bloccata, 3 registro, 1 interruzione dopo la conferma, 1 collegamento dell'utente conservato, 3 giunzioni alla radice, 1 cartella collegata, 4 giunzioni annidate). Nessuna prova esistente modificata o tolta.
 - Sotto AddressSanitizer manca `limite-memoria-decoder`, non applicabile ai binari strumentati.
-- Per la suite completa DeZippa è stato disinstallato dall'account e poi reinstallato dalla build finale (`gui-associazioni` richiede che non sia registrato).
-- Prima della qualificazione, sull'installer vero (`f637e94`, stesso codice del setup): aggiornamento da 0.1.0-pre1, ripetizione, programma aperto, disinstallazione silenziosa: uscite 0, 0, 2, 2, 0; file dell'utente conservato; nessun residuo.
-- Baseline su `6c8323d` con DeZippa installato: 329/330 (`gui-associazioni` saltata).
-- Non eseguiti: fuzzing (i quattro componenti interessati non sono cambiati), `--large`, la prova di integrazione sul disco reale.
+- Durante le prove DeZippa è stato disinstallato dall'account e alla fine reinstallato dalla build finale.
+- La prima esecuzione della prova di aggiornamento usava la copia scaricata dell'installer 0.1.0-pre1 ed è stata fermata da me perché in attesa (avviso di Windows sui file scaricati, non confermato né aggirato); ripetuta con la copia locale identica (SHA-256 `90df14f9…`, uguale all'asset pubblicato).
+- Non eseguiti: fuzzing (i componenti interessati non sono cambiati), `--large`, la prova di integrazione sul disco reale, filesystem diversi da NTFS per l'installer.
 
 ### Spazio che si esaurisce
 
@@ -59,8 +78,8 @@ La vecchia prova dipendeva dallo spazio libero del disco reale ed è fallita una
 ### CI (GitHub Actions)
 
 - La prima corsa, su `f5a9efe`, è **fallita**: senza WinRAR i controlli sul corpus RAR avviavano comunque `Rar.exe`. Corretto in `14d4fef`; senza riferimento si verifica solo che l'estrazione non vada in crash (controlli `…-senza-riferimento`).
-- L'esito della corsa successiva non è registrato in questo documento: vedi la scheda Actions.
-- Permessi `contents: read`, credenziali non conservate nel checkout, nessun segreto usato, nessun binario caricato, nessuna release o tag. Le azioni sono indicate per tag, non per commit.
+- La corsa su `15bcbb2` è riuscita. L'esito di quella con le correzioni dell'audit non è registrato in questo documento: vedi la scheda Actions.
+- Permessi `contents: read`, credenziali non conservate nel checkout, nessun segreto usato, nessun binario caricato, nessuna release o tag. Le azioni sono fissate al commit.
 
 ### Cronologia pubblicata
 
