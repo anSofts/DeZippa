@@ -49,7 +49,7 @@ Aggiornato dopo le correzioni alla review del ciclo 2B; in precedenza dopo il ci
 | Password nell'interfaccia | campo mascherato, buffer e campo azzerati, mai su disco o riga di comando | revisione del codice; la memoria interna del controllo Windows non è sotto il nostro controllo |
 | Un altro processo dello stesso utente che pilota le finestre | nessuna: può già leggere gli stessi file | accettato |
 | Sostituzione delle scelte dell'utente | si scrive solo in `OpenWithProgids` e chiavi proprie | confronto del registro prima e dopo |
-| Chiave di avvio che punta a un binario sostituito | installare in una cartella non scrivibile da altri | **aperto**: manca l'installer; in portable vale la protezione della cartella |
+| Chiave di avvio che punta a un binario sostituito | installare in una cartella non scrivibile da altri | installer per utente in una cartella dell'utente; in portable vale la protezione della cartella |
 | Volume successivo al primo che pubblica la sola coda | rifiuto se l'indice del volume RAR non è zero | suite RAR5; RAR4 non provato |
 | Risultati parziali dopo chiusura forzata | pubblicazione finale con rinomina; recupero al successivo avvio | prova con terminazione del processo |
 
