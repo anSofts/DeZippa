@@ -260,13 +260,13 @@ def main():
         if (INSTALL / "uninstall.exe").exists():
             subprocess.run([str(INSTALL / "uninstall.exe"), "--uninstall", "--quiet"], timeout=60)
             end = time.monotonic() + 40
-            temp = Path(os.environ["TEMP"])
+            aside = LOCAL / "Programs"
             while time.monotonic() < end and (INSTALL.exists() or processes()
-                                              or list(temp.glob("dezippa-uninstall-*.exe"))):
+                                              or list(aside.glob("dezippa-uninstall-*.exe"))):
                 time.sleep(0.5)
             after = g.snapshot()
             changed = [k for k in before if before[k] != after[k]]
-            copies = [p.name for p in temp.glob("dezippa-uninstall-*.exe")]
+            copies = [p.name for p in aside.glob("dezippa-uninstall-*.exe")]
             t.check("disinstallazione-completa", not INSTALL.exists() and not installation_residue()
                     and g.dump(UNINSTALL) is None and not copies, f"copie={copies}")
             t.check("associazioni-reversibili", not changed, str(changed))

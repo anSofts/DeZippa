@@ -95,12 +95,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool quiet = false, uninstall = false;
-    DWORD waitFor = 0;
     for (int i = 1; argv && i < argc; ++i) {
         const std::wstring_view argument = argv[i];
         if (argument == L"--quiet") quiet = true;
         else if (argument == L"--uninstall") uninstall = true;
-        else if (argument == L"--from-temp" && i + 1 < argc) waitFor = static_cast<DWORD>(_wtoi64(argv[++i]));
         else return 1;
     }
 
@@ -113,33 +111,38 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::vector<std::wstring> names{kUninstaller};
     for (const auto& entry : kPayload) names.push_back(entry.name);
 
+    // Installazioni e rimozioni una alla volta.
+    const HANDLE running = CreateMutexW(nullptr, TRUE, L"Local\\anSofts.DeZippa.Setup");
+    if (!running || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (!quiet) MessageBoxW(nullptr, L"Another DeZippa setup is already running.", kTitle, MB_ICONERROR);
+        return 2;
+    }
+
     if (uninstall) {
-        std::wstring temp(MAX_PATH + 1, L'\0');
-        temp.resize(GetTempPathW(static_cast<DWORD>(temp.size()), temp.data()));
-        if (!waitFor) {
-            // Il disinstallatore non puo' cancellare se stesso: prosegue una copia nella cartella temporanea.
-            if (!quiet && MessageBoxW(nullptr, L"Remove DeZippa and its file associations?", kTitle,
-                                      MB_YESNO | MB_ICONQUESTION) != IDYES)
-                return 3;
-            const std::wstring copy = temp + L"dezippa-uninstall-" + std::to_wstring(GetCurrentProcessId()) + L".exe";
-            std::wstring command = L"\"" + copy + L"\" --uninstall --from-temp " + std::to_wstring(GetCurrentProcessId());
-            if (quiet) command += L" --quiet";
-            if (!CopyFileW(Self().c_str(), copy.c_str(), TRUE) || !Run(copy, command, temp, 0))
-                return Report(Result::Failed, quiet, L"");
-            return 0;
+        if (!quiet && MessageBoxW(nullptr, L"Remove DeZippa and its file associations?", kTitle,
+                                  MB_YESNO | MB_ICONQUESTION) != IDYES)
+            return 3;
+        // Un programma in esecuzione non si cancella ma si puo' spostare: il disinstallatore si fa da parte
+        // accanto alla cartella (stesso volume) e finisce in questo processo, cosi' il codice di uscita e' vero.
+        const std::wstring parent = options.dir.substr(0, options.dir.find_last_of(L'\\'));
+        SetCurrentDirectoryW(parent.c_str());  // la cartella di lavoro non si potrebbe rimuovere
+        const std::wstring self = Self(), name = L"dezippa-uninstall-" + std::to_wstring(GetCurrentProcessId()) + L".exe";
+        const std::wstring aside = parent + L"\\" + name;
+        const bool installed = CompareStringOrdinal(self.c_str(), -1, (options.dir + L"\\" + kUninstaller).c_str(), -1,
+                                                    TRUE) == CSTR_EQUAL;
+        if (installed && !MoveFileW(self.c_str(), aside.c_str())) return Report(Result::Failed, quiet, L"");
+        const Result result = dz::setup::Uninstall(names, options);
+        // Non riuscita: torna al suo posto, per poter riprovare.
+        const bool moved = installed && (result == Result::Ok || !MoveFileW(aside.c_str(), self.c_str()));
+        const int code = Report(result, quiet, L"DeZippa has been removed.");
+        if (moved) {
+            // La copia si cancella poco dopo la propria uscita; il nome non contiene spazi.
+            std::wstring shell(MAX_PATH, L'\0');
+            shell.resize(GetSystemDirectoryW(shell.data(), MAX_PATH));
+            const std::wstring command =
+                L"cmd.exe /d /c \"" + shell + L"\\ping.exe\" -n 3 127.0.0.1 >nul & del /f /q " + name;
+            Run(shell + L"\\cmd.exe", command, parent, CREATE_NO_WINDOW);
         }
-        if (const HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, waitFor)) {
-            WaitForSingleObject(parent, 30000);
-            CloseHandle(parent);
-        }
-        const int code = Report(dz::setup::Uninstall(names, options), quiet, L"DeZippa has been removed.");
-        // La copia temporanea si cancella poco dopo la propria uscita; il nome non contiene spazi.
-        const std::wstring self = Self();
-        std::wstring shell(MAX_PATH, L'\0');
-        shell.resize(GetSystemDirectoryW(shell.data(), MAX_PATH));
-        const std::wstring command = L"cmd.exe /d /c \"" + shell + L"\\ping.exe\" -n 3 127.0.0.1 >nul & del /f /q " +
-                                     self.substr(self.find_last_of(L'\\') + 1);
-        Run(shell + L"\\cmd.exe", command, temp, CREATE_NO_WINDOW);
         return code;
     }
 

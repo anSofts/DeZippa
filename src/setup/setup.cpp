@@ -33,14 +33,70 @@ bool WriteNew(const std::wstring& path, const File& file) {
     return ok;
 }
 
+// Anche se qualcuno lo ha segnato di sola lettura.
+void Erase(const std::wstring& path) {
+    if (DeleteFileW(path.c_str()) || GetLastError() != ERROR_ACCESS_DENIED) return;
+    if (SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL)) DeleteFileW(path.c_str());
+}
+
 // Elimina i soli file nostri; le cartelle solo se restano vuote.
 void RemoveOurs(const std::wstring& dir, const std::vector<std::wstring>& names) {
     for (const auto& name : names) {
         const std::wstring path = dir + L"\\" + name;
-        DeleteFileW(path.c_str());
+        Erase(path);
         if (name.find(L'\\') != std::wstring::npos) RemoveDirectoryW(Parent(path).c_str());
     }
     RemoveDirectoryW(dir.c_str());
+}
+
+bool PlainDirectory(const std::wstring& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+           (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY;
+}
+
+// Sposta in "into" cio' che e' rimasto in "from": sono file che l'utente ha messo nella cartella. Nulla
+// viene sovrascritto o cancellato; cio' che non si puo' spostare resta dov'e'.
+void Merge(const std::wstring& from, const std::wstring& into) {
+    if (!PlainDirectory(from) || !PlainDirectory(into)) return;
+    std::vector<std::wstring> entries;
+    WIN32_FIND_DATAW data;
+    const HANDLE find = FindFirstFileW((from + L"\\*").c_str(), &data);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            const std::wstring name = data.cFileName;
+            if (name != L"." && name != L"..") entries.push_back(name);
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
+    for (const auto& name : entries) {
+        const std::wstring source = from + L"\\" + name, target = into + L"\\" + name;
+        if (!MoveFileW(source.c_str(), target.c_str())) Merge(source, target);
+    }
+    RemoveDirectoryW(from.c_str());
+}
+
+// Toglie una versione non piu' in uso, riportando nella cartella installata i file dell'utente.
+void Discard(const std::wstring& version, const std::wstring& dir, const std::vector<std::wstring>& names) {
+    RemoveOurs(version, names);
+    Merge(version, dir);
+}
+
+// Rimette al suo posto la versione di prima, conservando i file dell'utente.
+bool Restore(const std::wstring& dir, const std::vector<std::wstring>& names) {
+    const std::wstring old = dir + L".old";
+    if (!Exists(old)) return true;
+    Discard(dir, old, names);
+    return MoveFileW(old.c_str(), dir.c_str()) != 0;
+}
+
+// La cartella e' quella annotata nella voce di "App installate": e' nostra anche se manca l'eseguibile.
+bool Listed(const Options& options) {
+    wchar_t location[32768];
+    DWORD size = sizeof(location);
+    return RegGetValueW(options.root, kUninstallKey, L"InstallLocation", RRF_RT_REG_SZ, nullptr, location, &size) ==
+               ERROR_SUCCESS &&
+           CompareStringOrdinal(location, -1, options.dir.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
 // Un eseguibile in esecuzione non si apre in scrittura.
@@ -96,11 +152,8 @@ bool CreateProfile(bool& created) {
 // Riporta a uno stato coerente cio' che un tentativo interrotto ha lasciato.
 bool Recover(const std::wstring& dir, const std::vector<std::wstring>& names) {
     RemoveOurs(dir + L".new", names);
-    RemoveOurs(dir + L".trash", names);
-    const std::wstring old = dir + L".old";
-    if (!Exists(old)) return true;
-    RemoveOurs(dir, names);
-    return MoveFileW(old.c_str(), dir.c_str()) != 0;
+    Discard(dir + L".trash", dir, names);
+    return Restore(dir, names);
 }
 
 }  // namespace
@@ -117,7 +170,7 @@ Result Install(const std::vector<File>& files, const Options& options) {
     if (InUse(dir, names) || InUse(dir + L".old", names)) return Result::InUse;
     if (!Recover(dir, names)) return Result::Failed;
 
-    const bool update = Exists(dir + L"\\DeZippa.exe");
+    const bool update = Exists(dir + L"\\DeZippa.exe") || (Exists(dir) && Listed(options));
     if (!update && Exists(dir) && !RemoveDirectoryW(dir.c_str())) return Result::Foreign;  // si toglie solo se vuota
     const bool registered = Registered(options.root);
 
@@ -134,8 +187,8 @@ Result Install(const std::vector<File>& files, const Options& options) {
         }
         if (recorded && !update) RegDeleteKeyW(options.root, kUninstallKey);
         if (profiled && !update) DeleteAppContainerProfile(kWorkerContainer);
-        if (swapped) RemoveOurs(dir, names);
-        if (Exists(old)) MoveFileW(old.c_str(), dir.c_str());
+        if (Exists(old)) Restore(dir, names);
+        else if (swapped) RemoveOurs(dir, names);
         RemoveOurs(fresh, names);
         return Result::Failed;
     };
@@ -174,7 +227,8 @@ Result Install(const std::vector<File>& files, const Options& options) {
 
     if (update) {
         const std::wstring trash = dir + L".trash";
-        if (MoveFileW(old.c_str(), trash.c_str())) RemoveOurs(trash, names);
+        // Da qui la versione nuova e' confermata: un'interruzione non la fa piu' tornare indietro.
+        if (MoveFileW(old.c_str(), trash.c_str())) Discard(trash, dir, names);
     }
     return Result::Ok;
 }
@@ -189,7 +243,8 @@ Result Uninstall(const std::vector<std::wstring>& names, const Options& options)
     if (assoc::Unregister(assoc) != assoc::Result::Ok) return Result::Failed;
     if (options.profile) DeleteAppContainerProfile(kWorkerContainer);
     RemoveOurs(dir, names);
-    if (Exists(dir + L"\\DeZippa.exe")) return Result::Failed;  // la voce resta: si puo' riprovare
+    for (const auto& name : names)
+        if (Exists(dir + L"\\" + name)) return Result::Failed;  // la voce resta: si puo' riprovare
     if (!options.dataDir.empty()) {
         // Un registro non vuoto descrive estrazioni da recuperare: si conserva.
         RemoveDirectoryW((options.dataDir + L"\\journal").c_str());

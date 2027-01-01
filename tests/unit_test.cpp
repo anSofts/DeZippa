@@ -707,6 +707,44 @@ void Installer(const std::wstring& self) {
     Check("installer-cartella-altrui-rifiutata", dz::setup::Install(Payload("uno"), options) == Result::Foreign &&
           Read(dir + L"\\mio.txt") == "dell'utente" && !registered());
 
+    // Spazi e Unicode nel percorso, con file dell'utente nella cartella: l'aggiornamento non li tocca e non
+    // lascia versioni precedenti che un avvio successivo ripristinerebbe.
+    options.dir = base + L"\\Utente è 日本 con spazi\\Programs\\DeZippa";
+    const std::wstring& own = options.dir;
+    auto kept = [&] { return Read(own + L"\\mio.txt") == "mio" && Read(own + L"\\licenses\\mia.txt") == "mia"; };
+    bool installed = dz::setup::Install(Payload("uno"), options) == Result::Ok;
+    Write(own + L"\\mio.txt", "mio");
+    Write(own + L"\\licenses\\mia.txt", "mia");
+    bool updated = installed;
+    for (const char* version : {"due", "tre"})
+        updated = updated && dz::setup::Install(Payload(version), options) == Result::Ok && Holds(own, version) &&
+                  kept() && !Leftovers(own);
+    Check("installer-aggiornamento-conserva-file-utente", updated);
+    options.failAt = dz::setup::kCopied;
+    Check("installer-dopo-aggiornamenti-nessun-ritorno-indietro",
+          dz::setup::Install(Payload("quattro"), options) == Result::Failed && Holds(own, "tre") && kept());
+    options.failAt = -1;
+
+    // Eseguibile sparito (per esempio tolto da un antivirus): reinstallare ripara.
+    DeleteFileW((own + L"\\DeZippa.exe").c_str());
+    Check("installer-ripara-eseguibile-mancante", dz::setup::Install(Payload("due"), options) == Result::Ok &&
+          Holds(own, "due") && kept() && !Leftovers(own));
+
+    // Un file di sola lettura non deve restare indietro.
+    SetFileAttributesW((own + L"\\DeZippa.exe").c_str(), FILE_ATTRIBUTE_READONLY);
+    Check("installer-sola-lettura-aggiornato", dz::setup::Install(Payload("tre"), options) == Result::Ok &&
+          Holds(own, "tre") && !Leftovers(own));
+    SetFileAttributesW((own + L"\\DeZippa.exe").c_str(), FILE_ATTRIBUTE_READONLY);
+    Check("installer-sola-lettura-rimosso", dz::setup::Uninstall(kInstalled, options) == Result::Ok &&
+          !Present(own + L"\\DeZippa.exe") && kept() && !listed());
+
+    // Errore di scrittura a copia iniziata: nulla resta.
+    options.dir = base + L"\\copia\\DeZippa";
+    std::vector<dz::setup::File> broken = Payload("uno");
+    broken.push_back(broken.front());  // stesso nome due volte: la seconda scrittura fallisce
+    Check("installer-copia-fallita-nulla-resta", dz::setup::Install(broken, options) == Result::Failed &&
+          !Present(options.dir) && !Leftovers(options.dir) && !registered() && !listed());
+
     RegCloseKey(root);
     RegDeleteTreeW(HKEY_CURRENT_USER, keyPath.c_str());
 }
