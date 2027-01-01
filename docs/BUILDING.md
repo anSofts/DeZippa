@@ -18,13 +18,27 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 The first script fetches 7-Zip 26.07 at the commit in `third_party/7zip.lock.json`, checks every file against `third_party/7zip.sha256` and builds `build\bin\7z.dll`. The second builds `DeZippa.exe`, `DeZippaWorker.exe`, the installer and the test programs into `build\bin`. The order matters: the installer target is created only if `7z.dll` already exists. A message saying that `vswhere.exe` is not recognised may be printed by the Visual Studio environment script; it does not stop the build.
 
-## Packages
+## Release procedure
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1
 ```
 
-This creates the installer, the portable ZIP, the 7-Zip source ZIP and `SHA256SUMS.txt` in `dist\0.1.0-pre1`. **It deletes and recreates that folder**, so keep a copy of published files elsewhere. Packages are unsigned unless `-Thumbprint` is given.
+From a clean `build\cmake` and `build\bin`, it verifies the pinned 7-Zip sources, builds, runs the test suite, creates the packages and verifies them. It stops at the first failure and **publishes nothing**: no push, tag or release. `-Headless` skips the window and WinRAR tests (used by CI); `-SkipTests` is only for trying the packaging.
+
+The version is set in one place, `CMakeLists.txt` (`project(... VERSION x.y.z)` and `DZ_VERSION_SUFFIX`). `packaging/README.txt` names it too, and `scripts\verify-release.py` fails if they differ. Give every package set that leaves the machine a new version.
+
+## Packages
+
+`scripts\package.ps1` creates the installer, the portable ZIP, the 7-Zip source ZIP and `SHA256SUMS.txt` in `dist\<version>`. **It deletes and recreates that version's folder**, so keep a copy of published files elsewhere. `python scripts\verify-release.py` checks versions, checksums, package contents, licence texts, the 7-Zip sources against the manifest and the installer payload against the portable files.
+
+## Signing
+
+Packages are unsigned unless `-Thumbprint` is given. The only certificate used so far is a **self-signed test certificate**: it proves nothing about the publisher and must not be added to trusted stores. There is no production code signing.
+
+## Continuous integration
+
+`.github/workflows/build.yml` runs the release procedure with `-Headless` on `windows-2025`. It has read-only permissions, uses no secrets and uploads no binaries. It has not run yet.
 
 ## Reproducibility
 

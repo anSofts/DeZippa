@@ -10,6 +10,8 @@ DeZippa is an extraction utility, not an archive manager. Changes that add a mai
 
 ## Development
 
+- Read [basic_instructions.md](basic_instructions.md): the permanent engineering rules. Work goes to the `develop` branch.
+
 - Build: [docs/BUILDING.md](docs/BUILDING.md).
 - Keep the process boundary: only `DeZippaWorker.exe` loads `7z.dll`, and the worker never creates files.
 - Do not add dependencies without discussion. Any third-party code, asset or test file must come with its source and licence, and be recorded in [THIRD-PARTY.md](THIRD-PARTY.md). Do not commit third-party test archives: add them to the download manifest `tests/corpus.json`.

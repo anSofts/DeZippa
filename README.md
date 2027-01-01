@@ -35,6 +35,8 @@
 > **Experimental pre-release — not production-ready.**
 > Keep a copy of important data. This version has not been fully tested.
 
+The download links point to the latest **published** pre-release, `0.1.0-pre1`. The sources are at `0.2.0-pre1`, which is not published yet: see the [changelog](CHANGELOG.md).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/icons/archives/DeZippa-Archive-Dark.png">
   <img src="assets/icons/archives/DeZippa-Archive.png" width="150" align="right" alt="DeZippa archive icon">
@@ -50,6 +52,7 @@ DeZippa is a native Windows utility that extracts an archive right next to the a
 - Symbolic links and hard links stored in archives are not created (you get a warning).
 - On NTFS, the Mark of the Web of a downloaded archive is copied to the extracted files.
 - The 7-Zip decoder (`7z.dll`) is loaded only by a separate worker process, `DeZippaWorker.exe`, which runs in a Windows AppContainer with no capabilities. This reduces the impact of a decoder flaw; it does not rule one out. See the [threat model](docs/threat-model.md) for what was checked and what was not.
+- After a successful extraction the extracted item is selected in File Explorer, without taking the focus (from 0.2.0-pre1).
 - No telemetry and no network access. Passwords are not written to disk.
 
 ## Supported formats
@@ -67,7 +70,7 @@ Creating or modifying archives is out of scope. Other formats (ISO, CAB, ...) ar
 
 ## Requirements and installation
 
-Windows 11 x64. Windows 10 (1809 or later) has **not** been tested. There is no ARM64 build.
+Windows 11 x64. Windows 10 (1809 or later) has **not** been tested: its compatibility has only been looked at statically. There is no ARM64 build.
 
 - **Installer** (`DeZippa-0.1.0-pre1-x64-setup.exe`): current user only, no administrator rights. It installs to `%LOCALAPPDATA%\Programs\DeZippa` and assigns the supported types to DeZippa; uninstalling restores the previous assignments. Windows keeps choices you had already made, and may ask which app to use for `.tar .bz2 .tbz2 .xz .txz .zst .tzst` until you pick DeZippa in Settings.
 - **Portable** (`DeZippa-0.1.0-pre1-x64-portable.zip`): unzip into a folder only you can write to and drag an archive onto `DeZippa.exe`. `--register` adds it to "Open with"; `--unregister` removes it. The AppContainer profile created on first use stays on the system.
@@ -76,7 +79,7 @@ Windows 11 x64. Windows 10 (1809 or later) has **not** been tested. There is no 
 
 ## Known limitations of the pre-release
 
-- Not verified: Windows 10; FAT32, exFAT and ReFS volumes; network (SMB/UNC) shares; removable drives; a really full disk; installation under Program Files; a standard (non-administrator) account.
+- Not verified: Windows 10; FAT32, exFAT and ReFS volumes; network shares on another computer or NAS (UNC paths were tested only through the local share of the test machine); removable drives; a really full disk; installation under Program Files; a standard (non-administrator) account.
 - Not verified: the installer's own dialogs, uninstalling from Settings, display scaling above 100%, high contrast, screen readers.
 - FAT32 and exFAT have no Mark of the Web, and DeZippa does not apply its staging-folder checks or automatic crash recovery there.
 - A program running as the same user can still tamper with extracted files during publication: the window is narrowed, not closed.
