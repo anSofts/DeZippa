@@ -725,6 +725,18 @@ void Installer(const std::wstring& self) {
           dz::setup::Install(Payload("quattro"), options) == Result::Failed && Holds(own, "tre") && kept());
     options.failAt = -1;
 
+    // Un residuo che non si puo' svuotare (stesso nome gia' presente) non deve bloccare la conferma.
+    CreateDirectoryW((own + L".trash").c_str(), nullptr);
+    Write(own + L".trash\\mio.txt", "vecchio");
+    const bool blocked = dz::setup::Install(Payload("quattro"), options) == Result::Ok && Holds(own, "quattro");
+    options.failAt = dz::setup::kCopied;
+    Check("installer-residuo-non-svuotabile",
+          blocked && dz::setup::Install(Payload("due"), options) == Result::Failed && Holds(own, "quattro") &&
+          !Present(own + L".old") && kept() && Read(own + L".trash\\mio.txt") == "vecchio");
+    options.failAt = -1;
+    DeleteFileW((own + L".trash\\mio.txt").c_str());
+    RemoveDirectoryW((own + L".trash").c_str());
+
     // Eseguibile sparito (per esempio tolto da un antivirus): reinstallare ripara.
     DeleteFileW((own + L"\\DeZippa.exe").c_str());
     Check("installer-ripara-eseguibile-mancante", dz::setup::Install(Payload("due"), options) == Result::Ok &&

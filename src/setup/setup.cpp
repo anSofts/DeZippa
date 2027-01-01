@@ -226,9 +226,15 @@ Result Install(const std::vector<File>& files, const Options& options) {
     if (!Record(options, bytes) || !passed(kRecorded)) return undo();
 
     if (update) {
-        const std::wstring trash = dir + L".trash";
-        // Da qui la versione nuova e' confermata: un'interruzione non la fa piu' tornare indietro.
-        if (MoveFileW(old.c_str(), trash.c_str())) Discard(trash, dir, names);
+        // Da qui la versione nuova e' confermata: un'interruzione non la fa piu' tornare indietro. Se
+        // ".trash" e' ancora occupata da un residuo che non si e' potuto svuotare, si usa un altro nome:
+        // lasciare ".old" farebbe ripristinare la versione vecchia al prossimo avvio.
+        for (int n = 1; n <= 100; ++n) {
+            const std::wstring trash = dir + L".trash" + (n > 1 ? L"-" + std::to_wstring(n) : L"");
+            if (!MoveFileW(old.c_str(), trash.c_str())) continue;
+            Discard(trash, dir, names);
+            break;
+        }
     }
     return Result::Ok;
 }
