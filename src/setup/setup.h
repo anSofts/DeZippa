@@ -19,13 +19,15 @@ struct File {
 
 enum class Result {
     Ok,
-    InUse,    // DeZippa e' in esecuzione: nulla e' cambiato
-    Foreign,  // la cartella contiene altro e non e' un'installazione di DeZippa: nulla e' cambiato
+    InUse,    // DeZippa e' in esecuzione o i suoi file sono trattenuti: la versione installata non cambia
+    Foreign,  // la cartella contiene altro, o e' un collegamento: nulla e' cambiato
     Failed,   // non riuscita: si e' tornati allo stato precedente
 };
 
 // Passi dell'installazione dopo i quali una prova puo' far fallire o interrompere.
-enum Step { kCopied, kSwapped, kProfile, kAssociated, kRecorded, kSteps };
+// kRecorded: i dati del registro sono scritti ma non confermati. kCommitted: dopo la conferma, dove si puo'
+// solo interrompere (failAt non vale).
+enum Step { kCopied, kSwapped, kProfile, kAssociated, kRecorded, kSteps, kCommitted = kSteps };
 
 struct Options {
     std::wstring dir;               // cartella di installazione, percorso assoluto
@@ -33,6 +35,7 @@ struct Options {
     bool profile = true;            // le prove non toccano il profilo AppContainer
     std::wstring dataDir;           // registro dei residui da togliere se vuoto; vuota = nessuno
     int failAt = -1;                      // solo prove: il passo indicato fallisce
+    int failValueAt = -1;                 // solo prove: fallisce la scrittura di questo valore del registro
     std::function<void(int)> afterStep;   // solo prove
 };
 

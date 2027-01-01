@@ -817,6 +817,237 @@ void Installer(const std::wstring& self) {
     RegDeleteTreeW(HKEY_CURRENT_USER, keyPath.c_str());
 }
 
+// --- Installer: finalizzazione, metadati e reparse point. ---
+
+// Scrittura diretta: il valore di una versione precedente, distinguibile da quella compilata.
+void Seed(HKEY root) {
+    const wchar_t version[] = L"0.0.1-prima";
+    const DWORD size = 12345;
+    RegSetKeyValueW(root, kUninstallPath, L"DisplayVersion", REG_SZ, version, sizeof(version));
+    RegSetKeyValueW(root, kUninstallPath, L"EstimatedSize", REG_DWORD, &size, sizeof(size));
+}
+
+// Tutti i valori della voce in "App installate", per confrontarla prima e dopo.
+std::wstring Metadata(HKEY root) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, kUninstallPath, 0, KEY_READ, &key) != ERROR_SUCCESS) return L"-";
+    std::wstring out;
+    for (DWORD i = 0;; ++i) {
+        wchar_t name[256];
+        BYTE data[4096];
+        DWORD length = 256, size = sizeof(data), type = 0;
+        if (RegEnumValueW(key, i, name, &length, nullptr, &type, data, &size) != ERROR_SUCCESS) break;
+        out += std::wstring(name) + L"=";
+        for (DWORD b = 0; b < size; ++b) out += std::to_wstring(data[b]) + L",";
+        out += L";";
+    }
+    RegCloseKey(key);
+    return out;
+}
+
+std::wstring Version(HKEY root) {
+    wchar_t text[64] = L"-";
+    DWORD size = sizeof(text);
+    RegGetValueW(root, kUninstallPath, L"DisplayVersion", RRF_RT_REG_SZ, nullptr, text, &size);
+    return text;
+}
+
+// Il processo figlio installa e viene terminato subito dopo il passo indicato.
+DWORD Interrupted(const std::wstring& self, int step, const std::wstring& dir, const std::wstring& keyPath) {
+    std::wstring command = L"\"" + self + L"\" --interrompi " + std::to_wstring(step) + L" \"" + dir + L"\" " + keyPath;
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    DWORD code = 0;
+    if (CreateProcessW(self.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
+        WaitForSingleObject(process.hProcess, 60000);
+        GetExitCodeProcess(process.hProcess, &code);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    return code;
+}
+
+// Junction: non richiede privilegi.
+bool Junction(const std::wstring& link, const std::wstring& target) {
+    std::wstring command = L"cmd.exe /d /c mklink /J \"" + link + L"\" \"" + target + L"\" >nul";
+    wchar_t shell[MAX_PATH];
+    GetEnvironmentVariableW(L"ComSpec", shell, MAX_PATH);
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    DWORD code = 1;
+    if (CreateProcessW(shell, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
+        WaitForSingleObject(process.hProcess, 60000);
+        GetExitCodeProcess(process.hProcess, &code);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    return code == 0 && Present(link);
+}
+
+// Cartella estranea con file dagli stessi nomi dei nostri: nessuna operazione deve toccarli.
+void Sentinels(const std::wstring& folder) {
+    CreateDirectoryW(folder.c_str(), nullptr);
+    CreateDirectoryW((folder + L"\\licenses").c_str(), nullptr);
+    for (const auto& name : kInstalled) Write(folder + L"\\" + name, "sentinella");
+    Write(folder + L"\\l.txt", "sentinella");
+}
+
+bool Untouched(const std::wstring& folder) {
+    int entries = 0;
+    for (const wchar_t* pattern : {L"\\*", L"\\licenses\\*"}) {
+        WIN32_FIND_DATAW data;
+        const HANDLE find = FindFirstFileW((folder + pattern).c_str(), &data);
+        if (find == INVALID_HANDLE_VALUE) return false;
+        do {
+            const std::wstring name = data.cFileName;
+            if (name != L"." && name != L"..") ++entries;
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
+    for (const auto& name : kInstalled)
+        if (Read(folder + L"\\" + name) != "sentinella") return false;
+    return Read(folder + L"\\l.txt") == "sentinella" && entries == 5;  // 3 nostri, licenses, l.txt
+}
+
+// Nomi di prova, solo ASCII.
+std::string Ascii(const wchar_t* text) {
+    std::string out;
+    while (*text) out += static_cast<char>(*text++);
+    return out;
+}
+
+void InstallerHardening(const std::wstring& self) {
+    using dz::setup::Result;
+    const std::wstring base = Folder(L"rinforzo");
+    const std::wstring keyPath = L"Software\\DeZippaUnitTest-rinforzo-" + std::to_wstring(GetCurrentProcessId());
+    HKEY root = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, keyPath.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &root, nullptr) !=
+        ERROR_SUCCESS)
+        return Check("installer-rinforzo-chiave-di-prova", false);
+    dz::setup::Options options;
+    options.root = root;
+    options.profile = false;
+    const std::wstring& dir = options.dir;
+    auto install = [&](const char* version) { return dz::setup::Install(Payload(version), options); };
+    auto recoverOnly = [&] {  // recupera e si ferma prima di cambiare versione
+        options.failAt = dz::setup::kCopied;
+        const Result result = install("scartata");
+        options.failAt = -1;
+        return result == Result::Failed;
+    };
+
+    // Dopo la conferma la versione precedente non si riesce a spostare (un altro programma la tiene aperta).
+    options.dir = base + L"\\bloccata\\DeZippa";
+    install("uno");
+    Seed(root);
+    HANDLE held = INVALID_HANDLE_VALUE;
+    options.afterStep = [&](int step) {
+        if (step == dz::setup::kRecorded)
+            held = CreateFileW((dir + L".old\\DeZippa.exe").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, 0, nullptr);
+    };
+    const Result blocked = install("due");
+    options.afterStep = nullptr;
+    const bool stuck = held != INVALID_HANDLE_VALUE && Present(dir + L".old");
+    const bool whileHeld = install("tre") == Result::InUse && Holds(dir, "due") && Version(root) == dz::setup::kVersion;
+    const bool notRemovable = dz::setup::Uninstall(kInstalled, options) == Result::Failed && Metadata(root) != L"-";
+    CloseHandle(held);
+    Check("installer-vecchia-bloccata-esito", blocked == Result::Ok && stuck && whileHeld);
+    Check("installer-vecchia-bloccata-mai-ripristinata",
+          recoverOnly() && Holds(dir, "due") && Version(root) == dz::setup::kVersion && !Present(dir + L".old"));
+    Check("installer-vecchia-bloccata-disinstallazione", notRemovable && install("tre") == Result::Ok &&
+          Holds(dir, "tre") && !Leftovers(dir));
+
+    // Errore su ciascun valore del registro, e dopo averli scritti tutti: restano file e metadati di prima.
+    options.dir = base + L"\\metadati\\DeZippa";
+    install("uno");
+    Seed(root);
+    const std::wstring before = Metadata(root);
+    bool partial = true;
+    for (int value = 0; value < 10; ++value) {
+        options.failValueAt = value;
+        partial = partial && install("due") == Result::Failed && Holds(dir, "uno") && Metadata(root) == before &&
+                  !Leftovers(dir);
+    }
+    options.failValueAt = -1;
+    Check("installer-registro-parziale-annullato", partial);
+    options.failAt = dz::setup::kRecorded;
+    Check("installer-registro-completo-annullato",
+          install("due") == Result::Failed && Holds(dir, "uno") && Metadata(root) == before);
+    options.failAt = -1;
+
+    // Terminato dopo la scrittura dei metadati: file e metadati tornano insieme a quelli di prima.
+    const bool killed = Interrupted(self, dz::setup::kRecorded, dir, keyPath) == 77;
+    Check("installer-registro-interrotto-coerente",
+          killed && recoverOnly() && Holds(dir, "uno") && Metadata(root) == before && !Leftovers(dir));
+
+    // Terminato subito dopo la conferma: restano file e metadati nuovi, e la versione di prima non torna.
+    Seed(root);
+    const bool done = Interrupted(self, dz::setup::kCommitted, dir, keyPath) == 77;
+    const bool pending = Present(dir + L".old");
+    Check("installer-interrotto-dopo-conferma", done && pending && recoverOnly() && Holds(dir, "interrotta") &&
+          Version(root) == dz::setup::kVersion && !Leftovers(dir));
+
+    // Un collegamento che l'utente ha messo nella cartella sopravvive all'aggiornamento, e cio' a cui punta
+    // non viene toccato.
+    Sentinels(base + L"\\collegato");
+    const bool mine = Junction(dir + L"\\mia-giunzione", base + L"\\collegato");
+    Check("installer-giunzione-utente-conservata", mine && install("due") == Result::Ok && Holds(dir, "due") &&
+          Read(dir + L"\\mia-giunzione\\l.txt") == "sentinella" && !Leftovers(dir) &&
+          Untouched(base + L"\\collegato"));
+
+    // Reparse point alla radice di ciascuna cartella di lavoro.
+    for (const wchar_t* suffix : {L".new", L".old", L".trash"}) {
+        const std::wstring label = std::wstring(L"giunzione") + suffix;
+        options.dir = base + L"\\" + label + L"\\DeZippa";
+        const std::wstring outside = base + L"\\" + label + L"-fuori";
+        Sentinels(outside);
+        const bool ready = install("uno") == Result::Ok && Junction(dir + suffix, outside);
+        install("due");
+        recoverOnly();
+        dz::setup::Uninstall(kInstalled, options);
+        const std::string name = "installer-giunzione-radice-" + Ascii(suffix + 1);
+        Check(name.c_str(), ready && Untouched(outside));
+    }
+
+    // La cartella di installazione stessa e' una giunzione: non si installa e non si cancella attraverso.
+    options.dir = base + L"\\radice\\DeZippa";
+    CreateDirectoryW((base + L"\\radice").c_str(), nullptr);
+    Sentinels(base + L"\\radice-fuori");
+    const bool linked = Junction(dir, base + L"\\radice-fuori");
+    const Result over = install("uno");
+    const Result removal = dz::setup::Uninstall(kInstalled, options);
+    Check("installer-giunzione-cartella-rifiutata",
+          linked && over == Result::Foreign && removal != Result::Ok && Untouched(base + L"\\radice-fuori"));
+
+    // Reparse point annidato: "licenses" sostituita da una giunzione, nella cartella installata e in quelle di lavoro.
+    for (const wchar_t* suffix : {L"", L".new", L".old", L".trash"}) {
+        const std::wstring label = std::wstring(L"annidata") + suffix;
+        options.dir = base + L"\\" + label + L"\\DeZippa";
+        const std::wstring outside = base + L"\\" + label + L"-fuori";
+        Sentinels(outside);
+        bool ready = install("uno") == Result::Ok;
+        const std::wstring where = dir + suffix;
+        if (*suffix) {
+            CreateDirectoryW(where.c_str(), nullptr);
+        } else {
+            DeleteFileW((where + L"\\licenses\\l.txt").c_str());
+            RemoveDirectoryW((where + L"\\licenses").c_str());
+        }
+        ready = ready && Junction(where + L"\\licenses", outside);
+        Write(dir + L"\\mio.txt", "mio");
+        install("due");
+        recoverOnly();
+        dz::setup::Uninstall(kInstalled, options);
+        const std::string name =
+            "installer-giunzione-annidata-" + (*suffix ? Ascii(suffix + 1) : std::string("dir"));
+        Check(name.c_str(), ready && Untouched(outside) && Read(dir + L"\\mio.txt") == "mio");
+    }
+
+    RegCloseKey(root);
+    RegDeleteTreeW(HKEY_CURRENT_USER, keyPath.c_str());
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -858,5 +1089,6 @@ int wmain(int argc, wchar_t** argv) {
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
     Installer(self);
+    InstallerHardening(self);
     return 0;
 }

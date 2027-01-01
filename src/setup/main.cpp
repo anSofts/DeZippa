@@ -60,10 +60,10 @@ int Report(Result result, bool quiet, const wchar_t* done) {
     const wchar_t* message = done;
     int code = 0;
     if (result == Result::InUse) {
-        message = L"DeZippa is running. Close it and try again. Nothing was changed.";
+        message = L"DeZippa is running, or its files are in use. Close it and try again. The installed version was not changed.";
         code = 2;
     } else if (result == Result::Foreign) {
-        message = L"The installation folder contains other files. Nothing was changed.";
+        message = L"The installation folder is a link or contains other files. Nothing was changed.";
         code = 4;
     } else if (result == Result::Failed) {
         message = L"The operation failed. The previous state was restored where possible.";
