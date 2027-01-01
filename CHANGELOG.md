@@ -16,6 +16,7 @@ Experimental pre-release — not production-ready.
 - Read-only installed files were left behind by upgrade and uninstallation, and the latter still reported success.
 - `uninstall.exe --uninstall --quiet` returned success even when nothing was removed.
 - Two setups could run at the same time.
+- The test suite no longer needs WinRAR in headless mode, and the out-of-space case no longer depends on the real disk.
 
 ## 0.1.0-pre1 — 2026-12-31
 

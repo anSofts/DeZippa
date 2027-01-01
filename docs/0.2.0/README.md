@@ -1,6 +1,6 @@
 # 0.2.0-pre1 — integrazione con la piattaforma e distribuzione
 
-Data: 01/01/2027. Ramo `develop`, da `main` `6c8323d` (discendente del tag `v0.1.0-pre1`, `de0a62a`). Nessun push, merge, tag o pubblicazione.
+Data: 01/01/2027. Ramo `develop`, da `main` `6c8323d` (discendente del tag `v0.1.0-pre1`, `de0a62a`). `develop` è pubblicato su GitHub; nessun merge, tag o release.
 
 **Sperimentale: non pronta per la produzione.** La milestone è completa per quanto verificabile su un solo computer Windows 11 senza privilegi di amministratore; le voci non provate sono elencate sotto.
 
@@ -12,7 +12,7 @@ Data: 01/01/2027. Ramo `develop`, da `main` `6c8323d` (discendente del tag `v0.1
 - Prove nuove: installer (aggiornamento, riparazione, sola lettura, errore di copia, percorso Unicode con spazi), UNC, ordine di tabulazione.
 - `basic_instructions.md`, `CHANGELOG.md`.
 
-Estrazione, destinazione, protocollo, sandbox, worker e motore 7-Zip non sono cambiati rispetto a `6c8323d`.
+Estrazione, protocollo, sandbox, worker e motore 7-Zip non sono cambiati rispetto a `6c8323d`. In `Destination` c'è solo un aggancio per le prove (`freeSpace`), non impostato dal programma.
 
 ## Difetti trovati e corretti
 
@@ -36,19 +36,35 @@ Tutti riprodotti con una prova che falliva prima della correzione, salvo dove in
 
 ## Comandi ed esiti
 
+Qualificazione finale sul codice `14d4fef`, con albero pulito.
+
 | Comando | Esito |
 |---|---|
-| Baseline su `6c8323d`: `build.ps1`, `run_prototype_tests.py` con DeZippa installato | 329/330, codice 1: `gui-associazioni` saltata perché già registrata |
-| `scripts\release.ps1` sul codice finale `f637e94` (build pulita, suite, pacchetti, verifica) | 353/353, pacchetti verificati, codice 0 |
+| `scripts\release.ps1` (build pulita, suite, pacchetti, verifica) | **355/355**, pacchetti verificati, codice 0 |
 | `tests\release_tests.py` sull'installer 0.2.0-pre1 | 23/23, codice 0 |
-| `sanitize.ps1 -SkipFuzz -InstrumentDll` (AddressSanitizer, `7z.dll` strumentata) | 351/351, codice 0, nessuna segnalazione |
-| Installer vero: aggiornamento da 0.1.0-pre1, ripetizione, programma aperto, disinstallazione silenziosa | uscite 0, 0, 2, 2, 0; file dell'utente conservato; nessun residuo; scelte di Windows invariate |
-| `dz_unit_test` dopo l'ultima correzione | 62 PASS |
+| `sanitize.ps1 -SkipFuzz -InstrumentDll` (AddressSanitizer, `7z.dll` strumentata) | **354/354**, codice 0, nessuna segnalazione |
+| Suite `--headless` senza WinRAR, come in CI (in locale) | 297/297, codice 0 |
 
-- La corsa con AddressSanitizer precede l'ultima correzione (`.trash`, solo `setup.cpp`), coperta poi dalle prove normali.
-- Il fuzzing non è stato ripetuto: i quattro componenti interessati non sono cambiati.
-- Una corsa intermedia ha dato 346/348: `gui-associazioni` (DeZippa installato) e `disco-pieno-durante`. La seconda prova alza la riserva in base allo spazio libero del disco reale, che nel frattempo era cresciuto di alcuni GB; nelle altre corse passa. **È una prova fragile**, non corretta in questa milestone.
-- `--large` non eseguita.
+- **Da 353 a 355:** tre controlli nuovi sullo spazio che si esaurisce, uno in meno (`disco-pieno-durante`, ora prova di integrazione).
+- Sotto AddressSanitizer manca `limite-memoria-decoder`, non applicabile ai binari strumentati.
+- Per la suite completa DeZippa è stato disinstallato dall'account e poi reinstallato dalla build finale (`gui-associazioni` richiede che non sia registrato).
+- Prima della qualificazione, sull'installer vero (`f637e94`, stesso codice del setup): aggiornamento da 0.1.0-pre1, ripetizione, programma aperto, disinstallazione silenziosa: uscite 0, 0, 2, 2, 0; file dell'utente conservato; nessun residuo.
+- Baseline su `6c8323d` con DeZippa installato: 329/330 (`gui-associazioni` saltata).
+- Non eseguiti: fuzzing (i quattro componenti interessati non sono cambiati), `--large`, la prova di integrazione sul disco reale.
+
+### Spazio che si esaurisce
+
+La vecchia prova dipendeva dallo spazio libero del disco reale ed è fallita una volta quando era cresciuto di alcuni GB. Ora `unit_test.cpp` simula lo spazio che cala durante la scrittura e verifica esito, arresto al 65º MiB, assenza di file, cartella di appoggio e registro; con il controllo periodico disattivato la prova fallisce. La prova sul disco reale resta: `DZ_INTEGRATION=1`, nome `integrazione-disco-pieno-durante`.
+
+### CI (GitHub Actions)
+
+- La prima corsa, su `f5a9efe`, è **fallita**: senza WinRAR i controlli sul corpus RAR avviavano comunque `Rar.exe`. Corretto in `14d4fef`; senza riferimento si verifica solo che l'estrazione non vada in crash (controlli `…-senza-riferimento`).
+- L'esito della corsa successiva non è registrato in questo documento: vedi la scheda Actions.
+- Permessi `contents: read`, credenziali non conservate nel checkout, nessun segreto usato, nessun binario caricato, nessuna release o tag. Le azioni sono indicate per tag, non per commit.
+
+### Cronologia pubblicata
+
+Controllati i riferimenti su GitHub (sei rami e il tag): nessun `.pyc`, artefatto di build, chiave o certificato; nessun token o chiave privata fra quelli cercati; le sole password nei file sono quelle degli archivi di prova; nessun percorso del profilo utente o indirizzo privato. Gli autori usano `developer@ansofts.it`; il commit iniziale ha come committer l'indirizzo generico di GitHub. È una ricerca per modelli, non una garanzia. La cronologia non è stata riscritta.
 
 ## Matrice di piattaforma e filesystem
 
@@ -63,7 +79,7 @@ Tutti riprodotti con una prova che falliva prima della correzione, salvo dove in
 | FAT32, exFAT, supporti rimovibili | **Non provati** (servono un disco virtuale da amministratore o un supporto). Per progetto: niente Mark of the Web, recupero e controllo della cartella di appoggio |
 | ReFS | **Non provato** |
 | Cartella non scrivibile | **Provato** (ACL, anche via UNC); supporto fisicamente in sola lettura no |
-| Spazio insufficiente | **Simulato** con la riserva; disco davvero pieno no |
+| Spazio insufficiente | **Simulato** (riserva e spazio libero iniettato); disco davvero pieno no |
 | Percorsi lunghi e Unicode | **Provato** |
 | Estrazione interrotta e recupero | **Provato** (NTFS e UNC locale) |
 | Installazione sotto percorsi con spazi e Unicode | **Provato** su cartella e chiave di prova |
@@ -83,7 +99,6 @@ Associazioni: dopo l'installazione pulita Windows apre con DeZippa `.zip .7z .ra
 ## Rilascio e firma
 
 - Procedura: [BUILDING.md](../BUILDING.md). I pacchetti in `dist\0.2.0-pre1` **non sono firmati**; il certificato di prova non è stato usato e la firma in `package.ps1` non è stata riesercitata.
-- Il workflow GitHub Actions **non è mai stato eseguito** (nessun push). Le azioni sono indicate per tag, non per commit.
 - La riproducibilità byte per byte tra cartelle o macchine diverse resta non raggiunta.
 
 ### SignPath Foundation
