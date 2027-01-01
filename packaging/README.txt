@@ -1,4 +1,4 @@
-DeZippa 0.1.0-pre1 - by anSofts
+DeZippa 0.2.0-pre1 - by anSofts
 Experimental pre-release - not production-ready
 
 Double-click. Done. DeZippa extracts an archive next to the archive itself, without a main window.
@@ -13,7 +13,7 @@ SIGNATURE
   Check the SHA-256 of your download against SHA256SUMS.txt.
 
 INSTALL (current user only, no administrator)
-  Run DeZippa-0.1.0-pre1-x64-setup.exe. Files go to %LOCALAPPDATA%\Programs\DeZippa.
+  Run DeZippa-0.2.0-pre1-x64-setup.exe. Files go to %LOCALAPPDATA%\Programs\DeZippa.
   The installer assigns every supported archive type to DeZippa. Windows only lets you confirm some of
   them: types for which you had already chosen an app, and often .tar .bz2 .tbz2 .xz .txz .zst .tzst.
   The installer lists them and offers to open Settings, where you can assign them to DeZippa.

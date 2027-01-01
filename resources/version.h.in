@@ -1,0 +1,3 @@
+// Generato da CMake: la versione si cambia in CMakeLists.txt.
+#pragma once
+#define DZ_VERSION_W L"@DZ_VERSION@"

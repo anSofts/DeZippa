@@ -30,6 +30,8 @@ RAR = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WinRAR" / "Ra
 WORK = ROOT / "build" / "tests"
 PASSWORD = "Segreta-è-123"
 
+HEADLESS = "--headless" in sys.argv  # CI: niente finestre, niente WinRAR
+
 results = []
 
 
@@ -168,7 +170,10 @@ def good_formats(payload):
 
 def rar_formats(payload):
     if not RAR.exists():
-        check("rar", False, "Rar.exe assente: RAR non verificato")
+        if HEADLESS:
+            print("NON VERIFICATO  rar: Rar.exe assente")
+        else:
+            check("rar", False, "Rar.exe assente: RAR non verificato")
         return
     src = payload.parent
     variants = {
@@ -444,7 +449,10 @@ def main():
     isolation_tests.run(sys.modules[__name__])
     resource_tests.run(sys.modules[__name__])
     unc_tests.run(sys.modules[__name__])
-    gui_tests.run(sys.modules[__name__])
+    if HEADLESS:
+        print("NON VERIFICATO  interfaccia grafica: esecuzione senza finestre")
+    else:
+        gui_tests.run(sys.modules[__name__])
     if "--large" in sys.argv:
         large_tests.run(sys.modules[__name__])
 

@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "dz_version.h"  // generato da CMake
+
 namespace dz::setup {
 
 struct File {
@@ -34,7 +36,7 @@ struct Options {
     std::function<void(int)> afterStep;   // solo prove
 };
 
-constexpr wchar_t kVersion[] = L"0.1.0-pre1";
+constexpr wchar_t kVersion[] = DZ_VERSION_W;
 constexpr wchar_t kWarning[] = L"Experimental pre-release \u2014 not production-ready";
 
 // Nuova installazione o aggiornamento. Un'installazione interrotta in precedenza viene prima annullata.

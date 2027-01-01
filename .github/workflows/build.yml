@@ -1,0 +1,28 @@
+# Compila e prova. Non firma, non pubblica, non crea release o tag e non carica binari.
+name: build
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: External test corpus (hash checked)
+        run: python -X utf8 scripts/fetch-corpus.py
+      - name: Build, test, package and verify
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -Headless

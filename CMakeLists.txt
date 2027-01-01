@@ -1,5 +1,15 @@
 cmake_minimum_required(VERSION 3.28)
-project(DeZippa VERSION 0.1.0 LANGUAGES CXX RC)
+project(DeZippa VERSION 0.2.0 LANGUAGES CXX RC)
+# Unico punto in cui si cambia la versione. Suffisso vuoto = versione definitiva.
+set(DZ_VERSION_SUFFIX "pre1")
+set(DZ_VERSION "${PROJECT_VERSION}")
+set(DZ_PRERELEASE_FLAG 0)
+if(DZ_VERSION_SUFFIX)
+    string(APPEND DZ_VERSION "-${DZ_VERSION_SUFFIX}")
+    set(DZ_PRERELEASE_FLAG 0x2)  # VS_FF_PRERELEASE
+endif()
+configure_file(resources/version.h.in "${CMAKE_BINARY_DIR}/generated/dz_version.h" @ONLY)
+include_directories("${CMAKE_BINARY_DIR}/generated")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

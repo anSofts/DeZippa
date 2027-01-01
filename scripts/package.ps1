@@ -4,7 +4,12 @@
 param([string]$Thumbprint)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-$version = '0.1.0-pre1'
+$cmake = Get-Content "$root\CMakeLists.txt" -Raw
+if ($cmake -notmatch 'project\(DeZippa VERSION ([0-9.]+)') { throw 'versione non trovata in CMakeLists.txt' }
+$version = $Matches[1]
+if ($cmake -match 'set\(DZ_VERSION_SUFFIX "([^"]+)"\)') { $version += "-$($Matches[1])" }
+# I sorgenti di 7-Zip che finiscono nel pacchetto devono essere quelli fissati e non modificati.
+& "$PSScriptRoot\fetch-7zip.ps1" | Out-Host
 $out = "$root\dist\$version"
 
 if ($Thumbprint) {
