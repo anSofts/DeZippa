@@ -34,6 +34,8 @@ def matches(t, result, reference):
 
 def rar_reference(t, archive, name, password=None):
     ref = t.fixture("rif-" + name)
+    if t.HEADLESS and not t.RAR.exists():
+        return None, {}  # nessun riferimento: il confronto del contenuto non si fa
     args = [t.RAR, "x", "-y", "-ol-", f"-p{password}" if password else "-p-", archive, str(ref) + "\\"]
     p = subprocess.run([str(a) for a in args], capture_output=True, timeout=60)
     return p.returncode, files(t, ref)
@@ -68,7 +70,10 @@ def rar4(t, corpus):
         password = PASSWORD if encrypted else None
         code, reference = rar_reference(t, archive, stem, password)
         folder, r = extract_copy(t, name, sources, password)
-        if code != 0:
+        if code is None:
+            # Senza WinRAR si prova soltanto che l'estrazione non va in crash: il nome lo dice.
+            t.check(name + "-senza-riferimento", not r["status"].startswith("crash"), r["status"])
+        elif code != 0:
             t.check(name, not r["status"].startswith("crash"), f"riferimento WinRAR non disponibile; {r['status']}")
         else:
             ok = r["status"] == "ok" and matches(t, r, reference)
