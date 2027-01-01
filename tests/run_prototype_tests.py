@@ -21,6 +21,7 @@ import hardening_tests
 import isolation_tests
 import large_tests
 import resource_tests
+import unc_tests
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(os.environ.get("DZ_BIN", ROOT / "build" / "bin"))  # DZ_BIN: binari strumentati
@@ -442,6 +443,7 @@ def main():
     hardening_tests.crash_recovery(sys.modules[__name__])
     isolation_tests.run(sys.modules[__name__])
     resource_tests.run(sys.modules[__name__])
+    unc_tests.run(sys.modules[__name__])
     gui_tests.run(sys.modules[__name__])
     if "--large" in sys.argv:
         large_tests.run(sys.modules[__name__])
